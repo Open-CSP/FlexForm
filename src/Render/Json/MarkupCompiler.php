@@ -32,8 +32,12 @@ class MarkupCompiler {
 		'_createuser',
 		'_email',
 		'div',
-		'small',
+		'p',
 		'span',
+		'small',
+		'section',
+		'article',
+		'li',
 		'br',
 	];
 

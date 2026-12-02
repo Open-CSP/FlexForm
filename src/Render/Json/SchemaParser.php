@@ -15,6 +15,28 @@ class SchemaParser {
 	private const MAX_DEPTH = 32;
 
 	/**
+	 * Allowed HTML tags for wrapperTag and optionWrapperTag.
+	 */
+	private const ALLOWED_WRAPPER_TAGS = [
+		'div',
+		'p',
+		'span',
+		'section',
+		'article',
+		'li',
+	];
+
+	/**
+	 * Allowed HTML tags for descriptionTag.
+	 */
+	private const ALLOWED_DESCRIPTION_TAGS = [
+		'div',
+		'p',
+		'span',
+		'small',
+	];
+
+	/**
 	 * Standard JSON Schema keywords and internal FlexForm helper keys that must never be
 	 * forwarded verbatim as HTML element attributes.
 	 */
@@ -68,6 +90,18 @@ class SchemaParser {
 		'flatten',
 		'label',
 		'text',
+		'defaults',
+		'wrapperTag',
+		'wrapperClass',
+		'labelClass',
+		'legendClass',
+		'optionWrapperTag',
+		'optionWrapperClass',
+		'optionLabelClass',
+		'descriptionTag',
+		'descriptionClass',
+		'descriptionText',
+		'showDescription',
 	];
 
 	/**
@@ -118,6 +152,13 @@ class SchemaParser {
 	private array $rootSchema = [];
 
 	/**
+	 * Optional form-wide defaults from root x-flexform.defaults.
+	 *
+	 * @var array<string, mixed>
+	 */
+	private array $formDefaults = [];
+
+	/**
 	 * @var array<string, int>
 	 */
 	private array $usedIds = [];
@@ -133,8 +174,16 @@ class SchemaParser {
 	public function parse( array $schema ): array {
 		$this->rootSchema = $schema;
 		$this->usedIds = [];
+		$this->formDefaults = [];
 
 		$resolved = $this->resolveSchema( $schema, [] );
+
+		if (
+			isset( $resolved['x-flexform']['defaults'] )
+			&& is_array( $resolved['x-flexform']['defaults'] )
+		) {
+			$this->formDefaults = $resolved['x-flexform']['defaults'];
+		}
 
 		if ( !isset( $resolved['type'] ) && !isset( $resolved['properties'] ) ) {
 			throw new JsonSchemaException(
@@ -280,7 +329,7 @@ class SchemaParser {
 		// Compute field name (explicit name overrides prefixing)
 		$explicitName = $this->getFlexFormOption( $property, 'name' );
 		if ( $explicitName !== null && $explicitName !== '' ) {
-			$fieldName = $explicitName;
+			$fieldName = (string)$explicitName;
 		} elseif ( $namePrefix !== '' ) {
 			$fieldName = $namePrefix . '[' . $propName . ']';
 		} else {
@@ -439,12 +488,17 @@ class SchemaParser {
 			$legendText = $propName;
 		}
 		if ( $legendText !== null && $legendText !== '' ) {
-			$children[] = FormNode::legend( $legendText );
+			$legendAttrs = [];
+			$legendClass = $this->getOptionWithDefault( $property, 'legendClass' );
+			if ( is_string( $legendClass ) && $legendClass !== '' ) {
+				$legendAttrs['class'] = $legendClass;
+			}
+			$children[] = FormNode::legend( $legendText, $legendAttrs );
 		}
 
-		$description = $this->getStringOrNull( $property['description'] ?? null );
-		if ( $description !== null && $description !== '' ) {
-			$children[] = FormNode::helpText( $description );
+		$descNode = $this->buildDescriptionNode( $property, null );
+		if ( $descNode !== null ) {
+			$children[] = $descNode;
 		}
 
 		$innerNodes = $this->parseObjectProperties( $property, $childPrefix, $insideInstance, $depth + 1 );
@@ -453,7 +507,10 @@ class SchemaParser {
 		}
 
 		$fieldsetAttrs = $this->extractHtmlAttributes( $property );
-		return [ FormNode::fieldset( $fieldsetAttrs, $children ) ];
+		$this->applyDefaultClass( $fieldsetAttrs, 'fieldsetClass' );
+		$fieldsetNode = FormNode::fieldset( $fieldsetAttrs, $children );
+
+		return $this->applyOptionalWrapper( [ $fieldsetNode ], $property, false );
 	}
 
 	/**
@@ -485,9 +542,9 @@ class SchemaParser {
 		}
 
 		$innerFields = $this->parseObjectProperties( $property, '', true, $depth + 1 );
-		$wrapper = FormNode::wrapper( [ 'class' => 'ff-json-instance-item' ], $innerFields );
+		$instanceContent = $this->applyOptionalWrapper( $innerFields, $property, false );
 
-		return [ FormNode::instance( $instanceAttrs, [ $wrapper ] ) ];
+		return [ FormNode::instance( $instanceAttrs, $instanceContent ) ];
 	}
 
 	/**
@@ -531,22 +588,31 @@ class SchemaParser {
 			}
 
 			$innerFields = $this->parseObjectProperties( $items, '', true, $depth + 1 );
-			$wrapper = FormNode::wrapper( [ 'class' => 'ff-json-instance-item' ], $innerFields );
-			$instanceNode = FormNode::instance( $instanceAttrs, [ $wrapper ] );
+			$instanceContent = $this->applyOptionalWrapper( $innerFields, $items, false );
+			$instanceNode = FormNode::instance( $instanceAttrs, $instanceContent );
 
 			$title = $this->getStringOrNull( $property['title'] ?? null );
 			$showLabel = $this->getFlexFormOption( $property, 'showLabel' ) !== false;
 			if ( $title !== null && $title !== '' && $showLabel ) {
-				$fieldsetChildren = [ FormNode::legend( $title ) ];
-				$description = $this->getStringOrNull( $property['description'] ?? null );
-				if ( $description !== null && $description !== '' ) {
-					$fieldsetChildren[] = FormNode::helpText( $description );
+				$legendAttrs = [];
+				$legendClass = $this->getOptionWithDefault( $property, 'legendClass' );
+				if ( is_string( $legendClass ) && $legendClass !== '' ) {
+					$legendAttrs['class'] = $legendClass;
+				}
+				$fieldsetChildren = [ FormNode::legend( $title, $legendAttrs ) ];
+				$descNode = $this->buildDescriptionNode( $property, null );
+				if ( $descNode !== null ) {
+					$fieldsetChildren[] = $descNode;
 				}
 				$fieldsetChildren[] = $instanceNode;
-				return [ FormNode::fieldset( [ 'class' => 'ff-json-array-fieldset' ], $fieldsetChildren ) ];
+
+				$fieldsetAttrs = [];
+				$this->applyDefaultClass( $fieldsetAttrs, 'fieldsetClass' );
+				$node = FormNode::fieldset( $fieldsetAttrs, $fieldsetChildren );
+				return $this->applyOptionalWrapper( [ $node ], $property, false );
 			}
 
-			return [ $instanceNode ];
+			return $this->applyOptionalWrapper( [ $instanceNode ], $property, false );
 		}
 
 		$htmlElement = $this->getHtmlElement( $property );
@@ -580,6 +646,7 @@ class SchemaParser {
 			$optionNodes = $this->buildOptionNodes( $options, $defaultValues );
 
 			if ( $htmlElement === '_token' || $inputType === 'token' ) {
+				$this->applyDefaultClass( $attrs, 'tokenClass', 'selectClass' );
 				return $this->wrapFieldWithLabelAndHelp(
 					FormNode::token( $attrs, $optionNodes ),
 					$fieldName,
@@ -589,6 +656,7 @@ class SchemaParser {
 				);
 			}
 
+			$this->applyDefaultClass( $attrs, 'selectClass' );
 			return $this->wrapFieldWithLabelAndHelp(
 				FormNode::select( $attrs, $optionNodes ),
 				$fieldName,
@@ -614,9 +682,13 @@ class SchemaParser {
 			}
 		}
 
-		$control = $htmlElement === 'select'
-			? FormNode::select( $attrs, $optionNodes )
-			: FormNode::token( $attrs, $optionNodes );
+		if ( $htmlElement === 'select' ) {
+			$this->applyDefaultClass( $attrs, 'selectClass' );
+			$control = FormNode::select( $attrs, $optionNodes );
+		} else {
+			$this->applyDefaultClass( $attrs, 'tokenClass', 'selectClass' );
+			$control = FormNode::token( $attrs, $optionNodes );
+		}
 
 		return $this->wrapFieldWithLabelAndHelp(
 			$control,
@@ -649,13 +721,22 @@ class SchemaParser {
 		$defaultVal = $this->stringifyScalar( $property['default'] ?? $property['const'] ?? null );
 		$baseAttrs = $this->extractHtmlAttributes( $property );
 		unset( $baseAttrs['id'], $baseAttrs['value'], $baseAttrs['type'] );
+		$this->applyDefaultClass( $baseAttrs, 'radioClass' );
 
 		$groupChildren = [];
 
 		$title = $this->getStringOrNull( $property['title'] ?? null );
 		if ( !$suppressAutoLabel && $title !== null && $title !== '' ) {
-			$groupChildren[] = FormNode::label( [ 'class' => 'ff-json-group-label' ], $title );
+			$groupLabelAttrs = [];
+			$labelClass = $this->getOptionWithDefault( $property, 'labelClass' );
+			if ( is_string( $labelClass ) && $labelClass !== '' ) {
+				$groupLabelAttrs['class'] = $labelClass;
+			}
+			$groupChildren[] = FormNode::label( $groupLabelAttrs, $title );
 		}
+
+		$optionLabelClass = $this->getOptionWithDefault( $property, 'optionLabelClass' );
+		$optionWrapperSpec = $this->resolveWrapperSpec( $property, 'optionWrapperTag', 'optionWrapperClass', true );
 
 		foreach ( $options as $opt ) {
 			$radioAttrs = $baseAttrs;
@@ -673,28 +754,39 @@ class SchemaParser {
 				$radioAttrs['disabled'] = 'disabled';
 			}
 
-			$labelAttrs = [ 'class' => 'ff-json-radio-label' ];
+			$labelAttrs = [];
+			if ( is_string( $optionLabelClass ) && $optionLabelClass !== '' ) {
+				$labelAttrs['class'] = $optionLabelClass;
+			}
 			if ( !$insideInstance ) {
 				$radioId = $this->generateUniqueId( $fieldName . '-' . $opt['value'] );
 				$radioAttrs['id'] = $radioId;
 				$labelAttrs['for'] = $radioId;
 			}
 
-			$groupChildren[] = FormNode::wrapper(
-				[ 'class' => 'ff-json-radio-option' ],
-				[
-					FormNode::input( $radioAttrs ),
-					FormNode::label( $labelAttrs, $opt['label'] ),
-				]
-			);
+			$pair = [
+				FormNode::input( $radioAttrs ),
+				FormNode::label( $labelAttrs, $opt['label'] ),
+			];
+
+			if ( $optionWrapperSpec !== null ) {
+				$groupChildren[] = FormNode::container(
+					$optionWrapperSpec['tag'],
+					$optionWrapperSpec['attrs'],
+					$pair
+				);
+			} else {
+				$groupChildren[] = $pair[0];
+				$groupChildren[] = $pair[1];
+			}
 		}
 
-		$description = $this->getStringOrNull( $property['description'] ?? null );
-		if ( $description !== null && $description !== '' ) {
-			$groupChildren[] = FormNode::helpText( $description );
+		$descNode = $this->buildDescriptionNode( $property, null );
+		if ( $descNode !== null ) {
+			$groupChildren[] = $descNode;
 		}
 
-		$result = [ FormNode::wrapper( [ 'class' => 'ff-json-radio-group' ], $groupChildren ) ];
+		$result = $this->applyOptionalWrapper( $groupChildren, $property, true );
 		if ( $this->getFlexFormOption( $property, 'behaviour' ) === 'break' ) {
 			$result[] = FormNode::lineBreak();
 		}
@@ -724,13 +816,22 @@ class SchemaParser {
 	): array {
 		$baseAttrs = $this->extractHtmlAttributes( $property );
 		unset( $baseAttrs['id'], $baseAttrs['value'], $baseAttrs['type'] );
+		$this->applyDefaultClass( $baseAttrs, 'checkboxClass' );
 		$checkboxName = str_ends_with( $fieldName, '[]' ) ? $fieldName : $fieldName . '[]';
 
 		$groupChildren = [];
 		$title = $this->getStringOrNull( $property['title'] ?? null );
 		if ( !$suppressAutoLabel && $title !== null && $title !== '' ) {
-			$groupChildren[] = FormNode::label( [ 'class' => 'ff-json-group-label' ], $title );
+			$groupLabelAttrs = [];
+			$labelClass = $this->getOptionWithDefault( $property, 'labelClass' );
+			if ( is_string( $labelClass ) && $labelClass !== '' ) {
+				$groupLabelAttrs['class'] = $labelClass;
+			}
+			$groupChildren[] = FormNode::label( $groupLabelAttrs, $title );
 		}
+
+		$optionLabelClass = $this->getOptionWithDefault( $property, 'optionLabelClass' );
+		$optionWrapperSpec = $this->resolveWrapperSpec( $property, 'optionWrapperTag', 'optionWrapperClass', true );
 
 		foreach ( $options as $opt ) {
 			$cbAttrs = $baseAttrs;
@@ -745,28 +846,39 @@ class SchemaParser {
 				$cbAttrs['disabled'] = 'disabled';
 			}
 
-			$labelAttrs = [ 'class' => 'ff-json-checkbox-label' ];
+			$labelAttrs = [];
+			if ( is_string( $optionLabelClass ) && $optionLabelClass !== '' ) {
+				$labelAttrs['class'] = $optionLabelClass;
+			}
 			if ( !$insideInstance ) {
 				$cbId = $this->generateUniqueId( $fieldName . '-' . $opt['value'] );
 				$cbAttrs['id'] = $cbId;
 				$labelAttrs['for'] = $cbId;
 			}
 
-			$groupChildren[] = FormNode::wrapper(
-				[ 'class' => 'ff-json-checkbox-option' ],
-				[
-					FormNode::input( $cbAttrs ),
-					FormNode::label( $labelAttrs, $opt['label'] ),
-				]
-			);
+			$pair = [
+				FormNode::input( $cbAttrs ),
+				FormNode::label( $labelAttrs, $opt['label'] ),
+			];
+
+			if ( $optionWrapperSpec !== null ) {
+				$groupChildren[] = FormNode::container(
+					$optionWrapperSpec['tag'],
+					$optionWrapperSpec['attrs'],
+					$pair
+				);
+			} else {
+				$groupChildren[] = $pair[0];
+				$groupChildren[] = $pair[1];
+			}
 		}
 
-		$description = $this->getStringOrNull( $property['description'] ?? null );
-		if ( $description !== null && $description !== '' ) {
-			$groupChildren[] = FormNode::helpText( $description );
+		$descNode = $this->buildDescriptionNode( $property, null );
+		if ( $descNode !== null ) {
+			$groupChildren[] = $descNode;
 		}
 
-		return [ FormNode::wrapper( [ 'class' => 'ff-json-checkbox-group' ], $groupChildren ) ];
+		return $this->applyOptionalWrapper( $groupChildren, $property, true );
 	}
 
 	/**
@@ -789,6 +901,7 @@ class SchemaParser {
 	): array {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['name'] = $fieldName;
+		$this->applyDefaultClass( $attrs, 'tokenClass', 'selectClass' );
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
 
 		$options = $this->extractOptions( $property );
@@ -824,6 +937,7 @@ class SchemaParser {
 	): array {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['name'] = $fieldName;
+		$this->applyDefaultClass( $attrs, 'selectClass' );
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
 
 		$options = $this->extractOptions( $property );
@@ -859,6 +973,7 @@ class SchemaParser {
 	): array {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['name'] = $fieldName;
+		$this->applyDefaultClass( $attrs, 'textareaClass', 'inputClass' );
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
 		$this->applyStringConstraints( $attrs, $property );
 
@@ -903,6 +1018,7 @@ class SchemaParser {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['type'] = 'checkbox';
 		$attrs['name'] = $fieldName;
+		$this->applyDefaultClass( $attrs, 'checkboxClass' );
 		if ( !isset( $attrs['value'] ) ) {
 			$attrs['value'] = 'true';
 		}
@@ -959,6 +1075,16 @@ class SchemaParser {
 			$attrs['name'] = (string)$this->getFlexFormOption( $property, 'name' );
 		}
 
+		if ( !in_array( $resolvedInputType, self::NON_LABELABLE_INPUT_TYPES, true ) ) {
+			if ( $resolvedInputType === 'checkbox' ) {
+				$this->applyDefaultClass( $attrs, 'checkboxClass' );
+			} elseif ( $resolvedInputType === 'radio' ) {
+				$this->applyDefaultClass( $attrs, 'radioClass' );
+			} else {
+				$this->applyDefaultClass( $attrs, 'inputClass' );
+			}
+		}
+
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
 
 		$stringInputTypes = [ 'text', 'email', 'url', 'tel', 'password', 'search' ];
@@ -984,7 +1110,7 @@ class SchemaParser {
 		$inputNode = FormNode::input( $attrs );
 
 		if ( in_array( $resolvedInputType, self::NON_LABELABLE_INPUT_TYPES, true ) ) {
-			$result = [ $inputNode ];
+			$result = $this->applyOptionalWrapper( [ $inputNode ], $property, false );
 			if ( $this->getFlexFormOption( $property, 'behaviour' ) === 'break' ) {
 				$result[] = FormNode::lineBreak();
 			}
@@ -1089,7 +1215,7 @@ class SchemaParser {
 	}
 
 	/**
-	 * Attach automatic <label>, matching id/for, optional help text, and legacy <br> to a field.
+	 * Attach automatic <label>, optional opt-in description element, optional wrapper, and legacy <br>.
 	 *
 	 * @param FormNode $control
 	 * @param string $fieldName
@@ -1107,27 +1233,21 @@ class SchemaParser {
 		bool $suppressAutoLabel
 	): array {
 		$title = $this->getStringOrNull( $property['title'] ?? null );
-		$description = $this->getStringOrNull( $property['description'] ?? null );
 		$needsLabel = !$suppressAutoLabel && $title !== null && $title !== '';
-		$needsHelp = $description !== null && $description !== '';
 
 		$controlAttrs = $control->attributes;
 		$fieldId = $controlAttrs['id'] ?? null;
 
-		if ( !$insideInstance && $fieldId === null && ( $needsLabel || $needsHelp ) ) {
+		$shouldRenderDescription = $this->shouldRenderDescription( $property );
+		if ( !$insideInstance && $fieldId === null && ( $needsLabel || $shouldRenderDescription ) ) {
 			$fieldId = $this->generateUniqueId( $fieldName );
 			$controlAttrs['id'] = $fieldId;
 		}
 
-		$helpNode = null;
-		if ( $needsHelp ) {
-			$helpAttrs = [ 'class' => 'ff-json-description' ];
-			if ( !$insideInstance && $fieldId !== null ) {
-				$helpId = $fieldId . '-desc';
-				$helpAttrs['id'] = $helpId;
-				$controlAttrs['aria-describedby'] = $helpId;
-			}
-			$helpNode = FormNode::helpText( $description, $helpAttrs );
+		$descId = ( !$insideInstance && $fieldId !== null ) ? $fieldId . '-desc' : null;
+		$descNode = $this->buildDescriptionNode( $property, $descId );
+		if ( $descNode !== null && $descId !== null ) {
+			$controlAttrs['aria-describedby'] = $descId;
 		}
 
 		// Rebuild control node if attributes were enriched with id / aria-describedby
@@ -1143,7 +1263,11 @@ class SchemaParser {
 
 		$nodes = [];
 		if ( $needsLabel ) {
-			$labelAttrs = [ 'class' => 'ff-json-label' ];
+			$labelAttrs = [];
+			$labelClass = $this->getOptionWithDefault( $property, 'labelClass' );
+			if ( is_string( $labelClass ) && $labelClass !== '' ) {
+				$labelAttrs['class'] = $labelClass;
+			}
 			if ( !$insideInstance && $fieldId !== null ) {
 				$labelAttrs['for'] = $fieldId;
 			}
@@ -1152,15 +1276,206 @@ class SchemaParser {
 
 		$nodes[] = $control;
 
-		if ( $helpNode !== null ) {
-			$nodes[] = $helpNode;
+		if ( $descNode !== null ) {
+			$nodes[] = $descNode;
 		}
+
+		$result = $this->applyOptionalWrapper( $nodes, $property, true );
 
 		if ( $this->getFlexFormOption( $property, 'behaviour' ) === 'break' ) {
-			$nodes[] = FormNode::lineBreak();
+			$result[] = FormNode::lineBreak();
 		}
 
-		return $nodes;
+		return $result;
+	}
+
+	/**
+	 * Determine whether a description element should be rendered for this property.
+	 * Standard JSON Schema "description" is treated as metadata only unless opted in via x-flexform.
+	 *
+	 * @param array<string, mixed> $property
+	 *
+	 * @return bool
+	 */
+	private function shouldRenderDescription( array $property ): bool {
+		$explicitShow = $this->getOptionWithDefault( $property, 'showDescription' );
+		if ( $explicitShow === false ) {
+			return false;
+		}
+
+		$text = $this->resolveDescriptionText( $property );
+		if ( $text === null || $text === '' ) {
+			return false;
+		}
+
+		$descTag = $this->getOptionWithDefault( $property, 'descriptionTag' );
+		$descClass = $this->getOptionWithDefault( $property, 'descriptionClass' );
+		$customText = $this->getFlexFormOption( $property, 'descriptionText' );
+
+		return $explicitShow === true
+			|| ( is_string( $descTag ) && $descTag !== '' )
+			|| ( is_string( $descClass ) && $descClass !== '' )
+			|| ( is_string( $customText ) && $customText !== '' );
+	}
+
+	/**
+	 * Build an optional description FormNode when explicitly enabled via x-flexform.
+	 *
+	 * @param array<string, mixed> $property
+	 * @param string|null $descId
+	 *
+	 * @return FormNode|null
+	 */
+	private function buildDescriptionNode( array $property, ?string $descId ): ?FormNode {
+		if ( !$this->shouldRenderDescription( $property ) ) {
+			return null;
+		}
+
+		$text = $this->resolveDescriptionText( $property );
+		if ( $text === null || $text === '' ) {
+			return null;
+		}
+
+		$rawTag = $this->getOptionWithDefault( $property, 'descriptionTag' );
+		$tag = is_string( $rawTag ) ? strtolower( trim( $rawTag ) ) : 'div';
+		if ( !in_array( $tag, self::ALLOWED_DESCRIPTION_TAGS, true ) ) {
+			$tag = 'div';
+		}
+
+		$attrs = [];
+		$descClass = $this->getOptionWithDefault( $property, 'descriptionClass' );
+		if ( is_string( $descClass ) && $descClass !== '' ) {
+			$attrs['class'] = $descClass;
+		}
+		if ( $descId !== null ) {
+			$attrs['id'] = $descId;
+		}
+
+		return FormNode::textElement( $tag, $text, $attrs );
+	}
+
+	/**
+	 * Resolve description text from x-flexform.descriptionText or standard schema description.
+	 *
+	 * @param array<string, mixed> $property
+	 *
+	 * @return string|null
+	 */
+	private function resolveDescriptionText( array $property ): ?string {
+		$custom = $this->getFlexFormOption( $property, 'descriptionText' );
+		if ( is_string( $custom ) && $custom !== '' ) {
+			return $custom;
+		}
+		return $this->getStringOrNull( $property['description'] ?? null );
+	}
+
+	/**
+	 * Wrap $nodes in a container tag when wrapperTag or wrapperClass is configured.
+	 *
+	 * @param FormNode[] $nodes
+	 * @param array<string, mixed> $property
+	 * @param bool $allowFormDefaults Whether to inherit root x-flexform.defaults wrapper settings
+	 *
+	 * @return FormNode[]
+	 */
+	private function applyOptionalWrapper( array $nodes, array $property, bool $allowFormDefaults ): array {
+		$spec = $this->resolveWrapperSpec( $property, 'wrapperTag', 'wrapperClass', $allowFormDefaults );
+		if ( $spec === null ) {
+			return $nodes;
+		}
+		return [ FormNode::container( $spec['tag'], $spec['attrs'], $nodes ) ];
+	}
+
+	/**
+	 * Resolve an optional wrapper tag + attributes pair from property options (and optionally defaults).
+	 *
+	 * @param array<string, mixed> $property
+	 * @param string $tagKey
+	 * @param string $classKey
+	 * @param bool $allowFormDefaults
+	 *
+	 * @return array{tag: string, attrs: array<string, string>}|null
+	 */
+	private function resolveWrapperSpec(
+		array $property,
+		string $tagKey,
+		string $classKey,
+		bool $allowFormDefaults
+	): ?array {
+		$rawTag = $allowFormDefaults
+			? $this->getOptionWithDefault( $property, $tagKey )
+			: $this->getFlexFormOption( $property, $tagKey );
+		$rawClass = $allowFormDefaults
+			? $this->getOptionWithDefault( $property, $classKey )
+			: $this->getFlexFormOption( $property, $classKey );
+
+		// Explicitly passing wrapperTag: false or "" disables an inherited default wrapper
+		if ( $rawTag === false || $rawTag === '' ) {
+			return null;
+		}
+
+		$hasTag = is_string( $rawTag ) && trim( $rawTag ) !== '';
+		$hasClass = is_string( $rawClass ) && trim( $rawClass ) !== '';
+
+		if ( !$hasTag && !$hasClass ) {
+			return null;
+		}
+
+		$tag = $hasTag ? strtolower( trim( $rawTag ) ) : 'div';
+		if ( !in_array( $tag, self::ALLOWED_WRAPPER_TAGS, true ) ) {
+			$tag = 'div';
+		}
+
+		$attrs = [];
+		if ( $hasClass ) {
+			$attrs['class'] = trim( $rawClass );
+		}
+
+		return [
+			'tag' => $tag,
+			'attrs' => $attrs,
+		];
+	}
+
+	/**
+	 * Apply a default CSS class from root x-flexform.defaults if no explicit class is set on the control.
+	 *
+	 * @param array<string, string> &$attrs
+	 * @param string $defaultKey
+	 * @param string|null $fallbackDefaultKey
+	 */
+	private function applyDefaultClass(
+		array &$attrs,
+		string $defaultKey,
+		?string $fallbackDefaultKey = null
+	): void {
+		if ( isset( $attrs['class'] ) ) {
+			return;
+		}
+		$defaultClass = $this->formDefaults[$defaultKey]
+			?? ( $fallbackDefaultKey !== null ? ( $this->formDefaults[$fallbackDefaultKey] ?? null ) : null );
+		if ( is_string( $defaultClass ) && $defaultClass !== '' ) {
+			$attrs['class'] = $defaultClass;
+		}
+	}
+
+	/**
+	 * Read an option from the property's x-flexform block (or legacy top-level), falling back to root defaults.
+	 *
+	 * @param array<string, mixed> $property
+	 * @param string $key
+	 *
+	 * @return mixed
+	 */
+	private function getOptionWithDefault( array $property, string $key ): mixed {
+		$val = $this->getFlexFormOption( $property, $key );
+		if ( $val !== null ) {
+			return $val;
+		}
+		if ( array_key_exists( $key, $this->formDefaults ) ) {
+			return $this->formDefaults[$key];
+		}
+		return null;
 	}
 
 	/**

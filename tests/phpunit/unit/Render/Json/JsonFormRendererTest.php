@@ -80,7 +80,7 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 		$this->assertSame( 'boolean', $schema['properties']['ok']['type'] );
 	}
 
-	public function testStandardJsonSchemaPrimitivesAndConstraints(): void {
+	public function testStandardJsonSchemaRendersBareUnopinionatedHtmlByDefault(): void {
 		$schema = [
 			'$schema' => 'https://json-schema.org/draft/2020-12/schema',
 			'type' => 'object',
@@ -89,7 +89,7 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 				'username' => [
 					'type' => 'string',
 					'title' => 'Username',
-					'description' => 'Pick a handle',
+					'description' => 'Schema metadata only - should not render unless opted in',
 					'minLength' => 3,
 					'maxLength' => 20,
 					'pattern' => '^[a-z0-9_]+$',
@@ -132,20 +132,20 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 		$compiler = new MarkupCompiler();
 		$markup = $compiler->compile( $parser->parse( $schema ) );
 
-		$this->assertStringContainsString(
-			'<label class="ff-json-label" for="ff-json-username">Username</label>',
-			$markup
-		);
+		// Bare HTML: no unsolicited classes, wrappers, or <small> descriptions
+		$this->assertStringContainsString( '<label for="ff-json-username">Username</label>', $markup );
+		$this->assertStringNotContainsString( 'ff-json-label', $markup );
+		$this->assertStringNotContainsString( 'ff-json-description', $markup );
+		$this->assertStringNotContainsString( '<small', $markup );
+		$this->assertStringNotContainsString( 'Schema metadata only', $markup );
+		$this->assertStringNotContainsString( '<div', $markup );
+
 		$this->assertStringContainsString( 'name="username"', $markup );
 		$this->assertStringContainsString( 'required="required"', $markup );
 		$this->assertStringContainsString( 'minlength="3"', $markup );
 		$this->assertStringContainsString( 'maxlength="20"', $markup );
 		$this->assertStringContainsString( 'pattern="^[a-z0-9_]+$"', $markup );
 		$this->assertStringContainsString( 'value="alice"', $markup );
-		$this->assertStringContainsString(
-			'<small class="ff-json-description" id="ff-json-username-desc">Pick a handle</small>',
-			$markup
-		);
 		$this->assertStringContainsString( 'type="email"', $markup );
 		$this->assertStringContainsString( 'type="number"', $markup );
 		$this->assertStringContainsString( 'min="18"', $markup );
@@ -160,6 +160,91 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 			$markup
 		);
 		$this->assertStringContainsString( 'readonly="readonly"', $markup );
+	}
+
+	public function testWrapperAndDescriptionTagsAndBootstrapDefaults(): void {
+		$schema = [
+			'type' => 'object',
+			'x-flexform' => [
+				'defaults' => [
+					'wrapperTag' => 'div',
+					'wrapperClass' => 'mb-3',
+					'labelClass' => 'form-label',
+					'inputClass' => 'form-control',
+					'selectClass' => 'form-select',
+					'radioClass' => 'form-check-input',
+					'optionWrapperTag' => 'div',
+					'optionWrapperClass' => 'form-check',
+					'optionLabelClass' => 'form-check-label',
+					'descriptionTag' => 'div',
+					'descriptionClass' => 'form-text',
+				],
+			],
+			'properties' => [
+				'name' => [
+					'type' => 'string',
+					'title' => 'Full name',
+					'description' => 'Enter your full name',
+				],
+				'bio' => [
+					'type' => 'string',
+					'title' => 'Bio',
+					'description' => 'Short intro',
+					'x-flexform' => [
+						'wrapperTag' => 'section',
+						'wrapperClass' => 'custom-wrapper',
+						'descriptionTag' => 'p',
+						'descriptionClass' => 'text-muted',
+						'labelClass' => 'custom-label',
+					],
+				],
+				'priority' => [
+					'type' => 'string',
+					'title' => 'Priority',
+					'enum' => [ 'low', 'high' ],
+					'x-flexform' => [
+						'inputType' => 'radio',
+					],
+				],
+				'plain' => [
+					'type' => 'string',
+					'title' => 'Unwrapped',
+					'description' => 'Hidden description',
+					'x-flexform' => [
+						'wrapperTag' => false,
+						'showDescription' => false,
+					],
+				],
+			],
+		];
+
+		$markup = ( new MarkupCompiler() )->compile( ( new SchemaParser() )->parse( $schema ) );
+
+		// Defaults applied to "name"
+		$this->assertStringContainsString( '<div class="mb-3">', $markup );
+		$this->assertStringContainsString( '<label class="form-label" for="ff-json-name">Full name</label>', $markup );
+		$this->assertStringContainsString( 'class="form-control"', $markup );
+		$this->assertStringContainsString( 'aria-describedby="ff-json-name-desc"', $markup );
+		$this->assertStringContainsString(
+			'<div class="form-text" id="ff-json-name-desc">Enter your full name</div>',
+			$markup
+		);
+
+		// Per-field overrides on "bio"
+		$this->assertStringContainsString( '<section class="custom-wrapper">', $markup );
+		$this->assertStringContainsString( '<label class="custom-label" for="ff-json-bio">Bio</label>', $markup );
+		$this->assertStringContainsString( '<p class="text-muted" id="ff-json-bio-desc">Short intro</p>', $markup );
+
+		// Radio options wrapped with Bootstrap form-check
+		$this->assertStringContainsString( '<div class="form-check">', $markup );
+		$this->assertStringContainsString( 'class="form-check-input"', $markup );
+		$this->assertStringContainsString(
+			'<label class="form-check-label" for="ff-json-priority-low">low</label>',
+			$markup
+		);
+
+		// Opt-out on "plain"
+		$this->assertStringNotContainsString( 'Hidden description', $markup );
 	}
 
 	public function testArrayOfObjectsCompilesToFlexFormInstanceWithoutClobberingSiblings(): void {
