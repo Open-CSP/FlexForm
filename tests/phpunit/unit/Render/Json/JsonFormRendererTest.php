@@ -191,11 +191,19 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 					'title' => 'Bio',
 					'description' => 'Short intro',
 					'x-flexform' => [
-						'wrapperTag' => 'section',
+						'wrapperTag' => 'p',
 						'wrapperClass' => 'custom-wrapper',
-						'descriptionTag' => 'p',
+						'descriptionTag' => 'small',
 						'descriptionClass' => 'text-muted',
 						'labelClass' => 'custom-label',
+					],
+				],
+				'fallbackWrapper' => [
+					'type' => 'string',
+					'title' => 'Fallback',
+					'x-flexform' => [
+						'wrapperTag' => 'section',
+						'wrapperClass' => 'my-4',
 					],
 				],
 				'priority' => [
@@ -231,9 +239,16 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 		);
 
 		// Per-field overrides on "bio"
-		$this->assertStringContainsString( '<section class="custom-wrapper">', $markup );
+		$this->assertStringContainsString( '<p class="custom-wrapper">', $markup );
 		$this->assertStringContainsString( '<label class="custom-label" for="ff-json-bio">Bio</label>', $markup );
-		$this->assertStringContainsString( '<p class="text-muted" id="ff-json-bio-desc">Short intro</p>', $markup );
+		$this->assertStringContainsString(
+			'<small class="text-muted" id="ff-json-bio-desc">Short intro</small>',
+			$markup
+		);
+
+		// MediaWiki-unsafe <section> wrapper safely falls back to <div>
+		$this->assertStringNotContainsString( '<section', $markup );
+		$this->assertStringContainsString( '<div class="my-4">', $markup );
 
 		// Radio options wrapped with Bootstrap form-check
 		$this->assertStringContainsString( '<div class="form-check">', $markup );
