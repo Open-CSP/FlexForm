@@ -35,9 +35,10 @@ class MarkupCompiler {
 		'p',
 		'span',
 		'small',
-		'section',
-		'article',
 		'li',
+		'dd',
+		'dt',
+		'blockquote',
 		'br',
 	];
 

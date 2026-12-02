@@ -15,15 +15,18 @@ class SchemaParser {
 	private const MAX_DEPTH = 32;
 
 	/**
-	 * Allowed HTML tags for wrapperTag and optionWrapperTag.
+	 * Allowed MediaWiki-Sanitizer-safe HTML tags for wrapperTag and optionWrapperTag.
+	 * Note: HTML5 tags like <section> and <article> are intentionally excluded because
+	 * MediaWiki's Sanitizer does not allow them (and LabeledSectionTransclusion hooks <section>).
 	 */
 	private const ALLOWED_WRAPPER_TAGS = [
 		'div',
 		'p',
 		'span',
-		'section',
-		'article',
 		'li',
+		'dd',
+		'dt',
+		'blockquote',
 	];
 
 	/**
