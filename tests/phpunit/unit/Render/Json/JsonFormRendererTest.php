@@ -1,0 +1,381 @@
+<?php
+
+namespace FlexForm\Tests\Unit\Render\Json;
+
+use FlexForm\Render\Json\JsonSchemaException;
+use FlexForm\Render\Json\MarkupCompiler;
+use FlexForm\Render\Json\SchemaLoader;
+use FlexForm\Render\Json\SchemaParser;
+use MediaWikiUnitTestCase;
+
+/**
+ * @covers \FlexForm\Render\Json\SchemaLoader
+ * @covers \FlexForm\Render\Json\SchemaParser
+ * @covers \FlexForm\Render\Json\MarkupCompiler
+ * @covers \FlexForm\Render\Json\Ast\FormNode
+ * @covers \FlexForm\Render\Json\JsonSchemaException
+ */
+class JsonFormRendererTest extends MediaWikiUnitTestCase {
+
+	public function testLoaderRejectsMissingJsonType(): void {
+		$loader = new SchemaLoader();
+		$this->expectException( JsonSchemaException::class );
+		$loader->load( '{}', null );
+	}
+
+	public function testLoaderRejectsUnknownJsonType(): void {
+		$loader = new SchemaLoader();
+		$this->expectException( JsonSchemaException::class );
+		$loader->load( '{}', 'invalid-type' );
+	}
+
+	public function testLoaderRejectsInvalidJsonString(): void {
+		$loader = new SchemaLoader();
+		$this->expectException( JsonSchemaException::class );
+		$loader->load( '{bad json', 'string' );
+	}
+
+	public function testLoaderRejectsNonObjectRoot(): void {
+		$loader = new SchemaLoader();
+		$this->expectException( JsonSchemaException::class );
+		$loader->load( '["a", "b"]', 'string' );
+	}
+
+	public function testLoaderRejectsLocalFileAndNonHttpUrls(): void {
+		$loader = new SchemaLoader();
+
+		$this->assertFalse( SchemaLoader::isValidHttpUrl( '/etc/passwd' ) );
+		$this->assertFalse( SchemaLoader::isValidHttpUrl( 'file:///etc/passwd' ) );
+		$this->assertFalse( SchemaLoader::isValidHttpUrl( 'php://filter/resource=LocalSettings.php' ) );
+		$this->assertTrue( SchemaLoader::isValidHttpUrl( 'https://example.org/schema.json' ) );
+		$this->assertTrue( SchemaLoader::isValidHttpUrl( 'http://example.org/schema.json' ) );
+
+		$this->expectException( JsonSchemaException::class );
+		$loader->load( 'file:///etc/passwd', 'url' );
+	}
+
+	public function testLoaderLoadsFromTitleWithCustomSlot(): void {
+		$captured = [];
+		$loader = new SchemaLoader(
+			static function ( string $title, string $slot ) use ( &$captured ): string {
+				$captured = [ $title, $slot ];
+				return '{"type":"object","properties":{"title":{"type":"string"}}}';
+			}
+		);
+
+		$schema = $loader->load( 'MediaWiki:MySchema.json', 'title', 'json-schema' );
+		$this->assertSame( [ 'MediaWiki:MySchema.json', 'json-schema' ], $captured );
+		$this->assertSame( 'object', $schema['type'] );
+	}
+
+	public function testLoaderLoadsFromHttpsUrlViaFetcher(): void {
+		$loader = new SchemaLoader(
+			null,
+			static function ( string $url ): string {
+				return '{"type":"object","properties":{"ok":{"type":"boolean"}}}';
+			}
+		);
+
+		$schema = $loader->load( 'https://example.org/form.json', 'url' );
+		$this->assertSame( 'boolean', $schema['properties']['ok']['type'] );
+	}
+
+	public function testStandardJsonSchemaPrimitivesAndConstraints(): void {
+		$schema = [
+			'$schema' => 'https://json-schema.org/draft/2020-12/schema',
+			'type' => 'object',
+			'required' => [ 'username', 'age' ],
+			'properties' => [
+				'username' => [
+					'type' => 'string',
+					'title' => 'Username',
+					'description' => 'Pick a handle',
+					'minLength' => 3,
+					'maxLength' => 20,
+					'pattern' => '^[a-z0-9_]+$',
+					'default' => 'alice',
+				],
+				'email' => [
+					'type' => 'string',
+					'format' => 'email',
+					'title' => 'Email',
+				],
+				'age' => [
+					'type' => 'integer',
+					'title' => 'Age',
+					'minimum' => 18,
+					'maximum' => 120,
+				],
+				'newsletter' => [
+					'type' => 'boolean',
+					'title' => 'Subscribe',
+					'default' => true,
+				],
+				'role' => [
+					'type' => 'string',
+					'title' => 'Role',
+					'default' => 'editor',
+					'oneOf' => [
+						[ 'const' => 'viewer', 'title' => 'Read Only' ],
+						[ 'const' => 'editor', 'title' => 'Content Editor' ],
+					],
+				],
+				'locked' => [
+					'type' => 'string',
+					'const' => 'fixed',
+					'readOnly' => true,
+				],
+			],
+		];
+
+		$parser = new SchemaParser();
+		$compiler = new MarkupCompiler();
+		$markup = $compiler->compile( $parser->parse( $schema ) );
+
+		$this->assertStringContainsString(
+			'<label class="ff-json-label" for="ff-json-username">Username</label>',
+			$markup
+		);
+		$this->assertStringContainsString( 'name="username"', $markup );
+		$this->assertStringContainsString( 'required="required"', $markup );
+		$this->assertStringContainsString( 'minlength="3"', $markup );
+		$this->assertStringContainsString( 'maxlength="20"', $markup );
+		$this->assertStringContainsString( 'pattern="^[a-z0-9_]+$"', $markup );
+		$this->assertStringContainsString( 'value="alice"', $markup );
+		$this->assertStringContainsString(
+			'<small class="ff-json-description" id="ff-json-username-desc">Pick a handle</small>',
+			$markup
+		);
+		$this->assertStringContainsString( 'type="email"', $markup );
+		$this->assertStringContainsString( 'type="number"', $markup );
+		$this->assertStringContainsString( 'min="18"', $markup );
+		$this->assertStringContainsString( 'max="120"', $markup );
+		$this->assertStringContainsString( 'step="1"', $markup );
+		$this->assertStringContainsString( 'type="checkbox"', $markup );
+		$this->assertStringContainsString( 'default="false"', $markup );
+		$this->assertStringContainsString( 'checked="checked"', $markup );
+		$this->assertStringContainsString( '<option value="viewer">Read Only</option>', $markup );
+		$this->assertStringContainsString(
+			'<option selected="selected" value="editor">Content Editor</option>',
+			$markup
+		);
+		$this->assertStringContainsString( 'readonly="readonly"', $markup );
+	}
+
+	public function testArrayOfObjectsCompilesToFlexFormInstanceWithoutClobberingSiblings(): void {
+		$schema = [
+			'type' => 'object',
+			'properties' => [
+				'pageTitle' => [
+					'type' => 'string',
+					'title' => 'Page Title',
+				],
+				'contacts' => [
+					'type' => 'array',
+					'title' => 'Contacts',
+					'x-flexform' => [
+						'template' => 'ContactItem',
+						'default-content' => '{{#slotdata:main|Contacts|Contacts}}',
+					],
+					'items' => [
+						'type' => 'object',
+						'required' => [ 'name' ],
+						'properties' => [
+							'name' => [ 'type' => 'string', 'title' => 'Full Name' ],
+							'active' => [ 'type' => 'boolean', 'title' => 'Active' ],
+						],
+					],
+				],
+				'notes' => [
+					'type' => 'string',
+					'x-flexform' => [
+						'htmlElement' => 'textarea',
+						'rows' => 4,
+					],
+				],
+			],
+		];
+
+		$markup = ( new MarkupCompiler() )->compile( ( new SchemaParser() )->parse( $schema ) );
+
+		// Sibling before and after <_instance> must both be preserved
+		$this->assertStringContainsString( 'name="pageTitle"', $markup );
+		$this->assertStringContainsString( '<_instance', $markup );
+		$this->assertStringContainsString( 'format="json"', $markup );
+		$this->assertStringContainsString( 'template="ContactItem"', $markup );
+		$this->assertStringContainsString( 'default-content="{{#slotdata:main|Contacts|Contacts}}"', $markup );
+		$this->assertStringContainsString( 'name="name"', $markup );
+		$this->assertStringContainsString( '<textarea rows="4" name="notes"></textarea>', $markup );
+	}
+
+	public function testLocalRefResolutionAndCycleDetection(): void {
+		$schema = [
+			'type' => 'object',
+			'$defs' => [
+				'Address' => [
+					'type' => 'object',
+					'title' => 'Address',
+					'properties' => [
+						'street' => [ 'type' => 'string', 'title' => 'Street' ],
+					],
+				],
+			],
+			'properties' => [
+				'billing' => [ '$ref' => '#/$defs/Address' ],
+			],
+		];
+
+		$markup = ( new MarkupCompiler() )->compile( ( new SchemaParser() )->parse( $schema ) );
+		$this->assertStringContainsString( '<fieldset>', $markup );
+		$this->assertStringContainsString( '<legend>Address</legend>', $markup );
+		$this->assertStringContainsString( 'name="billing[street]"', $markup );
+
+		$cyclic = [
+			'type' => 'object',
+			'$defs' => [
+				'Loop' => [ '$ref' => '#/$defs/Loop' ],
+			],
+			'properties' => [
+				'a' => [ '$ref' => '#/$defs/Loop' ],
+			],
+		];
+
+		$this->expectException( JsonSchemaException::class );
+		( new SchemaParser() )->parse( $cyclic );
+	}
+
+	public function testLegacyBundledSchemasCompileCleanly(): void {
+		$loader = new SchemaLoader();
+		$parser = new SchemaParser();
+		$compiler = new MarkupCompiler();
+
+		$contactPath = dirname( __DIR__, 5 ) . '/src/Render/Schemas/FlexForm-ContactForm.json';
+		$contactSchema = $loader->load( (string)file_get_contents( $contactPath ), 'string' );
+		$contactMarkup = $compiler->compile( $parser->parse( $contactSchema ) );
+
+		$this->assertStringContainsString( '<fieldset>', $contactMarkup );
+		$this->assertStringContainsString( '<legend>Name details</legend>', $contactMarkup );
+		$this->assertStringContainsString(
+			'<label for="name" class="ff-label">Your full name</label>',
+			$contactMarkup
+		);
+		$this->assertStringContainsString( 'type="submit"', $contactMarkup );
+		$this->assertStringContainsString( 'value="Submit the form"', $contactMarkup );
+		$this->assertStringNotContainsString( '<h3>', $contactMarkup );
+
+		$cspPath = dirname( __DIR__, 5 ) . '/src/Render/Schemas/FlexForm-CspParameterDefinitionsSchema.json';
+		$cspSchema = $loader->load( (string)file_get_contents( $cspPath ), 'string' );
+		$cspMarkup = $compiler->compile( $parser->parse( $cspSchema ) );
+
+		$this->assertStringContainsString( '<_instance', $cspMarkup );
+		$this->assertStringContainsString( 'name="myInstance"', $cspMarkup );
+		$this->assertStringContainsString( 'template="CspParameterDefinitions"', $cspMarkup );
+		$this->assertStringContainsString( 'type="radio"', $cspMarkup );
+		$this->assertStringContainsString( '<select name="formfieldType">', $cspMarkup );
+		$this->assertStringContainsString( '<option value="textarea">textarea</option>', $cspMarkup );
+	}
+
+	public function testTokenAndArrayOfScalarsAndCheckboxGroup(): void {
+		$schema = [
+			'type' => 'object',
+			'properties' => [
+				'tags' => [
+					'type' => 'array',
+					'title' => 'Tags',
+					'items' => [ 'type' => 'string' ],
+					'default' => [ 'wiki', 'forms' ],
+				],
+				'categories' => [
+					'type' => 'array',
+					'title' => 'Categories',
+					'x-flexform' => [ 'inputType' => 'checkbox' ],
+					'items' => [
+						'type' => 'string',
+						'enum' => [ 'news', 'docs', 'ops' ],
+					],
+					'default' => [ 'docs' ],
+				],
+				'assignee' => [
+					'type' => 'string',
+					'title' => 'Assignee',
+					'x-flexform' => [
+						'htmlElement' => '_token',
+						'query' => '[[Category:Users]]',
+						'placeholder' => 'Select user',
+					],
+				],
+			],
+		];
+
+		$markup = ( new MarkupCompiler() )->compile( ( new SchemaParser() )->parse( $schema ) );
+
+		$this->assertStringContainsString( '<_token name="tags[]" multiple="multiple" allowtags="allowtags"', $markup );
+		$this->assertStringContainsString( '<option selected="selected" value="wiki">wiki</option>', $markup );
+		$this->assertStringContainsString( 'name="categories[]" value="docs" checked="checked"', $markup );
+		$this->assertStringContainsString(
+			'<_token query="[[Category:Users]]" placeholder="Select user" name="assignee"',
+			$markup
+		);
+	}
+
+	public function testNestedObjectInsideInstanceDoesNotAbortSiblings(): void {
+		$schema = [
+			'type' => 'object',
+			'properties' => [
+				'entries' => [
+					'type' => 'array',
+					'items' => [
+						'type' => 'object',
+						'properties' => [
+							'meta' => [
+								'type' => 'object',
+								'title' => 'Metadata',
+								'properties' => [
+									'code' => [ 'type' => 'string', 'title' => 'Code' ],
+								],
+							],
+							'afterNested' => [
+								'type' => 'string',
+								'title' => 'After Nested',
+							],
+						],
+					],
+				],
+			],
+		];
+
+		$markup = ( new MarkupCompiler() )->compile( ( new SchemaParser() )->parse( $schema ) );
+
+		$this->assertStringContainsString( '<_instance', $markup );
+		$this->assertStringContainsString( '<legend>Metadata</legend>', $markup );
+		$this->assertStringContainsString( 'name="code"', $markup );
+		$this->assertStringContainsString( 'name="afterNested"', $markup );
+	}
+
+	public function testEscapingPreventsXssAndTagBreakout(): void {
+		$schema = [
+			'type' => 'object',
+			'properties' => [
+				'evil' => [
+					'type' => 'string',
+					'title' => '<script>alert(1)</script>',
+					'x-flexform' => [
+						'placeholder' => '" onclick="alert(1)" >',
+					],
+				],
+				'choice' => [
+					'type' => 'string',
+					'enum' => [ 'A & B', '</option><script>x</script>' ],
+				],
+			],
+		];
+
+		$markup = ( new MarkupCompiler() )->compile( ( new SchemaParser() )->parse( $schema ) );
+
+		$this->assertStringNotContainsString( '<script>', $markup );
+		$this->assertStringContainsString( '&lt;script&gt;alert(1)&lt;/script&gt;', $markup );
+		$this->assertStringContainsString( '&quot; onclick=&quot;alert(1)&quot; &gt;', $markup );
+		$this->assertStringContainsString( '<option value="A &amp; B">A & B</option>', $markup );
+		$this->assertStringNotContainsString( '</option><script>', $markup );
+	}
+}

@@ -86,6 +86,14 @@
 
 	"flexform-unkown-slot" : "Unknown Content Slot",
 
+	"flexform-error-no-json-type": "Error shown when a <form json=\"...\"> tag omits the json-type attribute",
+	"flexform-error-invalid-json": "Error shown when JSON decoding fails. Parameters: $1 - JSON parser error message",
+	"flexform-error-unknown-json-type": "Error shown when json-type is not one of string, title, or url. Parameters: $1 - provided json-type",
+	"flexform-error-json-url-invalid": "Error shown when a json-type=\"url\" value is not a valid http or https URL. Parameters: $1 - provided URL",
+	"flexform-error-json-url-fetch": "Error shown when fetching a remote JSON schema URL fails. Parameters: $1 - URL",
+	"flexform-error-json-title-not-found": "Error shown when loading a JSON schema from a wiki page or slot fails. Parameters: $1 - wiki page title",
+	"flexform-error-json-schema-invalid": "Error shown when a decoded JSON schema has an invalid structure. Parameters: $1 - validation detail",
+
 	"flexform-captcha-missing-config" : "reCaptcha settings not found in Config",
 	"flexform-captcha-missing-details" : "no captcha details",
 	"flexform-captcha-score-to-low" : "Your Captcha score is to low. You form is not submitted",
