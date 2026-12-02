@@ -491,4 +491,188 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 		$this->assertStringContainsString( '<option value="A &amp; B">A & B</option>', $markup );
 		$this->assertStringNotContainsString( '</option><script>', $markup );
 	}
+
+	public function testDataBindingPrePopulatesExistingPageDataAndInstances(): void {
+		$loader = new SchemaLoader(
+			static function ( string $title ): ?string {
+				if ( $title === 'NonExistentPage' ) {
+					return null;
+				}
+				return json_encode( [
+					'ProjectAanvraag' => [
+						'titel' => 'Bestaand project',
+						'land' => [ 'BE' ],
+						'openbaar' => [ 'false' ],
+						'themas' => [ 'duurzaamheid' ],
+						'tags' => [ 'custom-tag' ],
+						'samenvatting' => 'Opgeslagen tekst',
+						'organisatie' => [
+							'adres' => [
+								'straat' => 'Kerkstraat 1',
+							],
+						],
+						'teamleden' => [
+							'Teamlid' => [
+								[ 'lidNaam' => 'Ada', 'website' => 'https://example.org' ],
+							],
+						],
+					],
+				] );
+			}
+		);
+
+		// Missing wiki page returns [] gracefully for create-or-edit forms
+		$this->assertSame( [], $loader->loadData( 'NonExistentPage', 'title' ) );
+
+		$initialData = $loader->loadData( 'ExistingPage', 'title', 'main', 'ProjectAanvraag' );
+		$this->assertSame( 'Bestaand project', $initialData['titel'] );
+
+		$schema = [
+			'type' => 'object',
+			'properties' => [
+				'titel' => [ 'type' => 'string', 'title' => 'Titel', 'default' => 'Standaard' ],
+				'land' => [
+					'type' => 'string',
+					'default' => 'NL',
+					'enum' => [ 'NL', 'BE', 'DE' ],
+				],
+				'openbaar' => [ 'type' => 'boolean', 'title' => 'Openbaar', 'default' => true ],
+				'themas' => [
+					'type' => 'array',
+					'x-flexform' => [ 'inputType' => 'checkbox' ],
+					'items' => [ 'type' => 'string', 'enum' => [ 'veiligheid', 'duurzaamheid' ] ],
+					'default' => [ 'veiligheid' ],
+				],
+				'tags' => [
+					'type' => 'array',
+					'items' => [ 'type' => 'string' ],
+					'default' => [ 'default-tag' ],
+				],
+				'samenvatting' => [
+					'type' => 'string',
+					'x-flexform' => [ 'htmlElement' => 'textarea' ],
+				],
+				'organisatie' => [
+					'type' => 'object',
+					'properties' => [
+						'adres' => [
+							'type' => 'object',
+							'properties' => [
+								'straat' => [ 'type' => 'string', 'title' => 'Straat' ],
+							],
+						],
+					],
+				],
+				'teamleden' => [
+					'type' => 'array',
+					'x-flexform' => [ 'template' => 'Teamlid' ],
+					'items' => [
+						'type' => 'object',
+						'properties' => [
+							'lidNaam' => [ 'type' => 'string', 'title' => 'Naam' ],
+						],
+					],
+				],
+			],
+		];
+
+		$parser = new SchemaParser();
+		$markup = ( new MarkupCompiler() )->compile( $parser->parse( $schema, $initialData ) );
+
+		$this->assertStringContainsString( 'value="Bestaand project"', $markup );
+		$this->assertStringContainsString( '<option selected="selected" value="BE">BE</option>', $markup );
+		$this->assertStringNotContainsString(
+			'name="openbaar" value="true" default="false" checked="checked"',
+			$markup
+		);
+		$this->assertStringContainsString( 'name="themas[]" value="duurzaamheid" checked="checked"', $markup );
+		$this->assertStringNotContainsString( 'name="themas[]" value="veiligheid" checked="checked"', $markup );
+		$this->assertStringContainsString(
+			'<option selected="selected" value="custom-tag">custom-tag</option>',
+			$markup
+		);
+		$this->assertStringContainsString( '<textarea name="samenvatting">Opgeslagen tekst</textarea>', $markup );
+		$this->assertStringContainsString( 'name="organisatie[adres][straat]" value="Kerkstraat 1"', $markup );
+		// Instance data unwraps "Teamlid" envelope and keeps \/ escaped for MediaWiki parser safety
+		$this->assertStringContainsString( 'default-content="[{&quot;lidNaam&quot;:&quot;Ada&quot;', $markup );
+		$this->assertStringContainsString( 'https:\/\/example.org', $markup );
+	}
+
+	public function testShowOnSelectAndTempexSupport(): void {
+		$schema = [
+			'type' => 'object',
+			'properties' => [
+				'soort' => [
+					'type' => 'string',
+					'title' => 'Type',
+					'oneOf' => [
+						[ 'const' => 'particulier', 'title' => 'Particulier' ],
+						[
+							'const' => 'zakelijk',
+							'title' => 'Zakelijk',
+							'x-flexform' => [ 'show-on-select' => 'zakelijk_blok' ],
+						],
+					],
+				],
+				'prioriteit' => [
+					'type' => 'string',
+					'title' => 'Prioriteit',
+					'enum' => [ 'normaal', 'spoed' ],
+					'x-flexform' => [
+						'inputType' => 'radio',
+						'show-on-select' => [ 'spoed' => 'spoed_reden' ],
+					],
+				],
+				'extraOptie' => [
+					'type' => 'boolean',
+					'title' => 'Extra optie',
+					'x-flexform' => [
+						'show-on-checked' => 'extra_veld',
+					],
+				],
+				'bedrijfsgegevens' => [
+					'type' => 'object',
+					'title' => 'Bedrijfsgegevens',
+					'x-flexform' => [
+						'show-on-select-trigger' => 'zakelijk_blok',
+						'show-on-select-type' => 'clear',
+					],
+					'properties' => [
+						'kvk' => [ 'type' => 'string', 'title' => 'KvK-nummer' ],
+					],
+				],
+				'spoedReden' => [
+					'type' => 'string',
+					'title' => 'Reden spoed',
+					'x-flexform' => [
+						'show-on-select-trigger' => 'spoed_reden',
+					],
+				],
+				'berekend' => [
+					'type' => 'string',
+					'title' => 'Berekende waarde',
+					'x-flexform' => [
+						'tempex' => '{{Bereken|soort=[soort]}}',
+					],
+				],
+			],
+		];
+
+		$parser = new SchemaParser();
+		$markup = ( new MarkupCompiler() )->compile( $parser->parse( $schema ) );
+
+		$this->assertTrue( $parser->usesShowOnSelect() );
+		$this->assertStringContainsString(
+			'<option show-on-select="zakelijk_blok" value="zakelijk">Zakelijk</option>',
+			$markup
+		);
+		$this->assertStringContainsString( 'value="spoed" show-on-checked="spoed_reden"', $markup );
+		$this->assertStringContainsString( 'show-on-checked="extra_veld"', $markup );
+		$this->assertStringContainsString(
+			'<fieldset data-wssos-value="zakelijk_blok" data-wssos-type="clear">',
+			$markup
+		);
+		$this->assertStringContainsString( '<div data-wssos-value="spoed_reden">', $markup );
+		$this->assertStringContainsString( 'tempex="{{Bereken|soort=[soort]}}"', $markup );
+	}
 }

@@ -451,7 +451,19 @@ class TagHooks {
 				$this->themeStore,
 				$this
 			);
-			unset( $args['json'], $args['json-type'], $args['json-slot'] );
+			if ( $handleJSON->usesShowOnSelect() ) {
+				$showOnSelect = true;
+				Core::setShowOnSelectActive();
+			}
+			unset(
+				$args['json'],
+				$args['json-type'],
+				$args['json-slot'],
+				$args['json-data'],
+				$args['json-data-type'],
+				$args['json-data-slot'],
+				$args['json-data-path']
+			);
 		}
 		$output .= $parser->recursiveTagParse(
 			trim( $input ?? '' ),

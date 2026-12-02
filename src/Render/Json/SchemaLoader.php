@@ -80,6 +80,90 @@ class SchemaLoader {
 	}
 
 	/**
+	 * Load optional initial JSON data for pre-populating a form (e.g. when editing an existing page).
+	 * When loading from a wiki title that does not exist or has an empty slot, returns [] gracefully
+	 * so the same form can be used for both creating and editing pages.
+	 *
+	 * @param string $source Raw JSON string, wiki page title, or HTTP(S) URL
+	 * @param string|null $dataType One of 'title' (default), 'string', 'url'
+	 * @param string $slot Content slot name when $dataType === 'title'
+	 * @param string|null $dataPath Optional dot-notation or JSONPath (e.g. "ProjectAanvraag" or "$.a.b")
+	 * @param Parser|null $parser Optional MediaWiki parser (for template cache dependency)
+	 *
+	 * @return array<string, mixed>
+	 * @throws JsonSchemaException
+	 */
+	public function loadData(
+		string $source,
+		?string $dataType = 'title',
+		string $slot = 'main',
+		?string $dataPath = null,
+		?Parser $parser = null
+	): array {
+		$trimmedSource = trim( $source );
+		if ( $trimmedSource === '' ) {
+			return [];
+		}
+
+		$effectiveType = ( $dataType === null || trim( $dataType ) === '' )
+			? 'title'
+			: strtolower( trim( $dataType ) );
+
+		try {
+			$data = $this->load( $source, $effectiveType, $slot, $parser );
+		} catch ( JsonSchemaException $e ) {
+			if (
+				$effectiveType === 'title'
+				&& $e->getMessageKey() === 'flexform-error-json-title-not-found'
+			) {
+				return [];
+			}
+			throw $e;
+		}
+
+		if ( $dataPath !== null && trim( $dataPath ) !== '' ) {
+			return $this->resolveDataPath( $data, trim( $dataPath ) );
+		}
+
+		return $data;
+	}
+
+	/**
+	 * Resolve a dot-separated path or simple JSONPath (e.g. "ProjectAanvraag", "a.b", "$.a.b")
+	 * inside a loaded JSON data array.
+	 *
+	 * @param array<string, mixed> $data
+	 * @param string $path
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function resolveDataPath( array $data, string $path ): array {
+		$normalized = $path;
+		if ( str_starts_with( $normalized, '$.' ) ) {
+			$normalized = substr( $normalized, 2 );
+		} elseif ( str_starts_with( $normalized, '$' ) ) {
+			$normalized = ltrim( substr( $normalized, 1 ), '.' );
+		}
+
+		if ( $normalized === '' ) {
+			return $data;
+		}
+
+		$current = $data;
+		foreach ( explode( '.', $normalized ) as $segment ) {
+			if ( $segment === '' ) {
+				continue;
+			}
+			if ( !is_array( $current ) || !array_key_exists( $segment, $current ) ) {
+				return [];
+			}
+			$current = $current[$segment];
+		}
+
+		return is_array( $current ) ? $current : [];
+	}
+
+	/**
 	 * Load raw JSON content from a wiki page slot.
 	 *
 	 * Note: Permission and form-approval checks are governed by the enclosing <form>
