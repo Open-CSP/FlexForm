@@ -52,10 +52,25 @@ class Json {
 	}
 
 	/**
-	 * Load a JSON schema, parse it into FormNode AST, and render it bottom-up via FlexForm renderers.
+	 * Whether the most recently handled JSON schema used any FlexForm show-on-select features.
+	 *
+	 * @return bool
+	 */
+	public function usesShowOnSelect(): bool {
+		return $this->schemaParser->usesShowOnSelect();
+	}
+
+	/**
+	 * Load a JSON schema (and optional initial JSON data), parse it into FormNode AST,
+	 * and render it bottom-up via FlexForm renderers.
+	 *
+	 * Supported <form> attributes:
+	 * - json, json-type (string|title|url), json-slot (default: main)
+	 * - json-data, json-data-type (title|string|url, default: title),
+	 *   json-data-slot (default: main), json-data-path (optional dot/JSONPath root)
 	 *
 	 * @param string $json Raw JSON string, wiki page title, or HTTP(S) URL
-	 * @param array $args Attributes from the enclosing <form> tag (json-type, json-slot, ...)
+	 * @param array $args Attributes from the enclosing <form> tag
 	 * @param Parser $parser MediaWiki parser
 	 * @param PPFrame $frame MediaWiki parser frame
 	 * @param ThemeStore $themeStore FlexForm theme store
@@ -81,7 +96,8 @@ class Json {
 
 		try {
 			$schema = $this->loader->load( $jsonSource, $jsonType, $jsonSlot, $parser );
-			$nodes = $this->schemaParser->parse( $schema );
+			$initialData = $this->loadOptionalInitialData( $args, $parser, $frame );
+			$nodes = $this->schemaParser->parse( $schema, $initialData );
 			if ( $nodes === [] ) {
 				return '';
 			}
@@ -96,6 +112,35 @@ class Json {
 		} catch ( FlexFormException $e ) {
 			return $this->renderError( $e->getMessage() );
 		}
+	}
+
+	/**
+	 * Load optional initial JSON data when json-data is provided on <form>.
+	 *
+	 * @param array $args
+	 * @param Parser $parser
+	 * @param PPFrame $frame
+	 *
+	 * @return array<string, mixed>
+	 * @throws JsonSchemaException
+	 */
+	private function loadOptionalInitialData( array $args, Parser $parser, PPFrame $frame ): array {
+		if ( !isset( $args['json-data'] ) || trim( (string)$args['json-data'] ) === '' ) {
+			return [];
+		}
+
+		$dataSource = $parser->replaceVariables( (string)$args['json-data'], $frame );
+		$dataType = isset( $args['json-data-type'] )
+			? $parser->replaceVariables( (string)$args['json-data-type'], $frame )
+			: 'title';
+		$dataSlot = isset( $args['json-data-slot'] )
+			? $parser->replaceVariables( (string)$args['json-data-slot'], $frame )
+			: 'main';
+		$dataPath = isset( $args['json-data-path'] )
+			? $parser->replaceVariables( (string)$args['json-data-path'], $frame )
+			: null;
+
+		return $this->loader->loadData( $dataSource, $dataType, $dataSlot, $dataPath, $parser );
 	}
 
 	/**

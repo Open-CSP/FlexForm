@@ -106,6 +106,9 @@ class SchemaParser {
 		'descriptionClass',
 		'descriptionText',
 		'showDescription',
+		'show-on-select',
+		'show-on-select-trigger',
+		'show-on-select-type',
 	];
 
 	/**
@@ -168,17 +171,34 @@ class SchemaParser {
 	private array $usedIds = [];
 
 	/**
-	 * Parse a decoded JSON Schema array into a list of FormNode AST elements.
+	 * Whether the last parsed schema uses any FlexForm show-on-select attributes.
+	 *
+	 * @var bool
+	 */
+	private bool $hasShowOnSelect = false;
+
+	/**
+	 * @return bool
+	 */
+	public function usesShowOnSelect(): bool {
+		return $this->hasShowOnSelect;
+	}
+
+	/**
+	 * Parse a decoded JSON Schema array into a list of FormNode AST elements,
+	 * optionally pre-populated with existing JSON data.
 	 *
 	 * @param array<string, mixed> $schema
+	 * @param array<string, mixed> $initialData Optional existing data for edit-mode pre-population
 	 *
 	 * @return FormNode[]
 	 * @throws JsonSchemaException
 	 */
-	public function parse( array $schema ): array {
+	public function parse( array $schema, array $initialData = [] ): array {
 		$this->rootSchema = $schema;
 		$this->usedIds = [];
 		$this->formDefaults = [];
+		$this->hasShowOnSelect = false;
 
 		$resolved = $this->resolveSchema( $schema, [] );
 
@@ -208,12 +228,13 @@ class SchemaParser {
 					[ 'No properties defined for object ' . $title ]
 				);
 			}
-			return $this->parseObjectProperties( $resolved, '', false, 0 );
+			return $this->parseObjectProperties( $resolved, '', false, 0, $initialData );
 		}
 
 		if ( $rootType === 'array' ) {
-			$rootName = $this->getFlexFormOption( $resolved, 'name' ) ?? 'items';
-			return $this->parseArrayProperty( $rootName, $resolved, false, false, 0 );
+			$rootName = (string)( $this->getFlexFormOption( $resolved, 'name' ) ?? 'items' );
+			$hasData = $initialData !== [];
+			return $this->parseArrayProperty( $rootName, $resolved, false, false, 0, $initialData, $hasData );
 		}
 
 		throw new JsonSchemaException(
@@ -230,6 +251,7 @@ class SchemaParser {
 	 * @param string $namePrefix
 	 * @param bool $insideInstance
 	 * @param int $depth
+	 * @param array<string, mixed> $objectData
 	 *
 	 * @return FormNode[]
 	 * @throws JsonSchemaException
@@ -238,7 +260,8 @@ class SchemaParser {
 		array $objectSchema,
 		string $namePrefix,
 		bool $insideInstance,
-		int $depth
+		int $depth,
+		array $objectData = []
 	): array {
 		if ( $depth > self::MAX_DEPTH ) {
 			throw new JsonSchemaException(
@@ -278,7 +301,8 @@ class SchemaParser {
 				$isRequired,
 				$insideInstance,
 				$depth,
-				$explicitLabelTargets
+				$explicitLabelTargets,
+				$objectData
 			);
 
 			foreach ( $propNodes as $node ) {
@@ -299,6 +323,7 @@ class SchemaParser {
 	 * @param bool $insideInstance
 	 * @param int $depth
 	 * @param array<string, bool> $explicitLabelTargets
+	 * @param array<string, mixed> $parentData
 	 *
 	 * @return FormNode[]
 	 * @throws JsonSchemaException
@@ -310,7 +335,8 @@ class SchemaParser {
 		bool $isRequired,
 		bool $insideInstance,
 		int $depth,
-		array $explicitLabelTargets
+		array $explicitLabelTargets,
+		array $parentData
 	): array {
 		$htmlElement = $this->getHtmlElement( $property );
 		$inputType = $this->getFlexFormOption( $property, 'inputType' );
@@ -340,9 +366,22 @@ class SchemaParser {
 			$fieldName = $propName;
 		}
 
+		// Resolve initial data for this property (by propName, explicit name, or space-converted key)
+		[ $hasInitialValue, $initialValue ] = $this->lookupPropertyData(
+			$parentData,
+			$propName,
+			is_string( $explicitName ) ? $explicitName : null
+		);
+
 		// 2. Legacy object-as-instance (htmlElement: "instance" or "_instance")
 		if ( $htmlElement === 'instance' || $htmlElement === '_instance' ) {
-			return $this->parseObjectAsInstance( $fieldName, $propName, $property, $depth );
+			return $this->parseObjectAsInstance(
+				$fieldName,
+				$propName,
+				$property,
+				$depth,
+				$hasInitialValue ? $initialValue : null
+			);
 		}
 
 		// 3. Explicit fieldset or nested object
@@ -353,13 +392,23 @@ class SchemaParser {
 				$property,
 				$namePrefix,
 				$insideInstance,
-				$depth
+				$depth,
+				$parentData,
+				$hasInitialValue ? $initialValue : null
 			);
 		}
 
 		// 4. JSON Schema array type
 		if ( $schemaType === 'array' ) {
-			return $this->parseArrayProperty( $fieldName, $property, $isRequired, $insideInstance, $depth );
+			return $this->parseArrayProperty(
+				$fieldName,
+				$property,
+				$isRequired,
+				$insideInstance,
+				$depth,
+				$initialValue,
+				$hasInitialValue
+			);
 		}
 
 		// 5. Require either a schema type, enum/oneOf, or an explicit htmlElement/inputType
@@ -388,7 +437,9 @@ class SchemaParser {
 				$property,
 				$isRequired,
 				$insideInstance,
-				$suppressAutoLabel
+				$suppressAutoLabel,
+				$initialValue,
+				$hasInitialValue
 			);
 		}
 
@@ -399,7 +450,9 @@ class SchemaParser {
 				$property,
 				$isRequired,
 				$insideInstance,
-				$suppressAutoLabel
+				$suppressAutoLabel,
+				$initialValue,
+				$hasInitialValue
 			);
 		}
 
@@ -410,7 +463,9 @@ class SchemaParser {
 				$property,
 				$isRequired,
 				$insideInstance,
-				$suppressAutoLabel
+				$suppressAutoLabel,
+				$initialValue,
+				$hasInitialValue
 			);
 		}
 
@@ -421,7 +476,9 @@ class SchemaParser {
 				$property,
 				$isRequired,
 				$insideInstance,
-				$suppressAutoLabel
+				$suppressAutoLabel,
+				$initialValue,
+				$hasInitialValue
 			);
 		}
 
@@ -432,7 +489,9 @@ class SchemaParser {
 				$property,
 				$isRequired,
 				$insideInstance,
-				$suppressAutoLabel
+				$suppressAutoLabel,
+				$initialValue,
+				$hasInitialValue
 			);
 		}
 
@@ -444,7 +503,9 @@ class SchemaParser {
 			$inputType,
 			$isRequired,
 			$insideInstance,
-			$suppressAutoLabel
+			$suppressAutoLabel,
+			$initialValue,
+			$hasInitialValue
 		);
 	}
 
@@ -457,6 +518,8 @@ class SchemaParser {
 	 * @param string $parentPrefix
 	 * @param bool $insideInstance
 	 * @param int $depth
+	 * @param array<string, mixed> $parentData
+	 * @param mixed $nestedData
 	 *
 	 * @return FormNode[]
 	 * @throws JsonSchemaException
@@ -467,7 +530,9 @@ class SchemaParser {
 		array $property,
 		string $parentPrefix,
 		bool $insideInstance,
-		int $depth
+		int $depth,
+		array $parentData,
+		mixed $nestedData
 	): array {
 		$htmlElement = $this->getHtmlElement( $property );
 
@@ -478,12 +543,16 @@ class SchemaParser {
 			&& $htmlElement === null
 			&& !isset( $property['title'] )
 		) {
-			return $this->parseObjectProperties( $property, $parentPrefix, $insideInstance, $depth + 1 );
+			$childData = is_array( $nestedData ) ? $nestedData : $parentData;
+			return $this->parseObjectProperties( $property, $parentPrefix, $insideInstance, $depth + 1, $childData );
 		}
 
-		// Pure grouping fieldset (or flatten: true) keeps the parent's field name prefix
+		// Pure grouping fieldset (or flatten: true) keeps the parent's field name prefix and data scope
 		$flatten = $htmlElement === 'fieldset' || $this->getFlexFormOption( $property, 'flatten' ) === true;
 		$childPrefix = ( $flatten || $insideInstance ) ? $parentPrefix : $fieldName;
+		$childData = ( $flatten || $insideInstance )
+			? $parentData
+			: ( is_array( $nestedData ) ? $nestedData : [] );
 
 		$children = [];
 
@@ -505,13 +574,18 @@ class SchemaParser {
 			$children[] = $descNode;
 		}
 
-		$innerNodes = $this->parseObjectProperties( $property, $childPrefix, $insideInstance, $depth + 1 );
+		$innerNodes = $this->parseObjectProperties( $property, $childPrefix, $insideInstance, $depth + 1, $childData );
 		foreach ( $innerNodes as $innerNode ) {
 			$children[] = $innerNode;
 		}
 
 		$fieldsetAttrs = $this->extractHtmlAttributes( $property );
 		$this->applyDefaultClass( $fieldsetAttrs, 'fieldsetClass' );
+		$sosTargetAttrs = $this->extractShowOnSelectTargetAttrs( $property );
+		foreach ( $sosTargetAttrs as $k => $v ) {
+			$fieldsetAttrs[$k] = $v;
+		}
+
 		$fieldsetNode = FormNode::fieldset( $fieldsetAttrs, $children );
 
 		return $this->applyOptionalWrapper( [ $fieldsetNode ], $property, false );
@@ -524,6 +598,7 @@ class SchemaParser {
 	 * @param string $propName
 	 * @param array<string, mixed> $property
 	 * @param int $depth
+	 * @param mixed $initialInstanceData
 	 *
 	 * @return FormNode[]
 	 * @throws JsonSchemaException
@@ -532,7 +607,8 @@ class SchemaParser {
 		string $fieldName,
 		string $propName,
 		array $property,
-		int $depth
+		int $depth,
+		mixed $initialInstanceData
 	): array {
 		$instanceAttrs = $this->extractHtmlAttributes( $property );
 		if ( !isset( $instanceAttrs['name'] ) ) {
@@ -545,10 +621,18 @@ class SchemaParser {
 			$instanceAttrs['template'] = $propName;
 		}
 
-		$innerFields = $this->parseObjectProperties( $property, '', true, $depth + 1 );
-		$instanceContent = $this->applyOptionalWrapper( $innerFields, $property, false );
+		$this->bindInstanceDefaultContent( $instanceAttrs, $initialInstanceData );
 
-		return [ FormNode::instance( $instanceAttrs, $instanceContent ) ];
+		$innerFields = $this->parseObjectProperties( $property, '', true, $depth + 1, [] );
+		$instanceContent = $this->applyOptionalWrapper( $innerFields, $property, false );
+		$instanceNode = FormNode::instance( $instanceAttrs, $instanceContent );
+
+		$sosTargetAttrs = $this->extractShowOnSelectTargetAttrs( $property );
+		if ( $sosTargetAttrs !== [] ) {
+			return [ FormNode::container( 'div', $sosTargetAttrs, [ $instanceNode ] ) ];
+		}
+
+		return [ $instanceNode ];
 	}
 
 	/**
@@ -563,6 +647,8 @@ class SchemaParser {
 	 * @param bool $isRequired
 	 * @param bool $insideInstance
 	 * @param int $depth
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
 	 *
 	 * @return FormNode[]
 	 * @throws JsonSchemaException
@@ -572,7 +658,9 @@ class SchemaParser {
 		array $property,
 		bool $isRequired,
 		bool $insideInstance,
-		int $depth
+		int $depth,
+		mixed $initialValue = null,
+		bool $hasInitialValue = false
 	): array {
 		$itemsRaw = isset( $property['items'] ) && is_array( $property['items'] ) ? $property['items'] : [];
 		$items = $itemsRaw !== [] ? $this->resolveSchema( $itemsRaw, [] ) : [];
@@ -591,10 +679,15 @@ class SchemaParser {
 				$instanceAttrs['template'] = $fieldName;
 			}
 
-			$innerFields = $this->parseObjectProperties( $items, '', true, $depth + 1 );
+			if ( $hasInitialValue ) {
+				$this->bindInstanceDefaultContent( $instanceAttrs, $initialValue );
+			}
+
+			$innerFields = $this->parseObjectProperties( $items, '', true, $depth + 1, [] );
 			$instanceContent = $this->applyOptionalWrapper( $innerFields, $items, false );
 			$instanceNode = FormNode::instance( $instanceAttrs, $instanceContent );
 
+			$sosTargetAttrs = $this->extractShowOnSelectTargetAttrs( $property );
 			$title = $this->getStringOrNull( $property['title'] ?? null );
 			$showLabel = $this->getFlexFormOption( $property, 'showLabel' ) !== false;
 			if ( $title !== null && $title !== '' && $showLabel ) {
@@ -610,26 +703,24 @@ class SchemaParser {
 				}
 				$fieldsetChildren[] = $instanceNode;
 
-				$fieldsetAttrs = [];
+				$fieldsetAttrs = $sosTargetAttrs;
 				$this->applyDefaultClass( $fieldsetAttrs, 'fieldsetClass' );
 				$node = FormNode::fieldset( $fieldsetAttrs, $fieldsetChildren );
 				return $this->applyOptionalWrapper( [ $node ], $property, false );
 			}
 
-			return $this->applyOptionalWrapper( [ $instanceNode ], $property, false );
+			return $this->applyOptionalWrapper( [ $instanceNode ], $property, false, $sosTargetAttrs );
 		}
 
 		$htmlElement = $this->getHtmlElement( $property );
 		$inputType = $this->getFlexFormOption( $property, 'inputType' );
 		$suppressAutoLabel = $this->getFlexFormOption( $property, 'showLabel' ) === false;
-		$defaultValues = isset( $property['default'] ) && is_array( $property['default'] )
-			? array_map( [ $this, 'stringifyScalar' ], $property['default'] )
-			: [];
+		$defaultValues = $this->resolveListValues( $property, $initialValue, $hasInitialValue );
 
 		// Array of enumerated scalars
 		if ( $this->hasOptions( $items ) || $this->hasOptions( $property ) ) {
 			$optionSource = $this->hasOptions( $items ) ? $items : $property;
-			$options = $this->extractOptions( $optionSource );
+			$options = $this->extractOptions( $optionSource, $property );
 
 			if ( $inputType === 'checkbox' ) {
 				return $this->buildCheckboxGroup(
@@ -681,7 +772,7 @@ class SchemaParser {
 
 		$optionNodes = [];
 		foreach ( $defaultValues as $val ) {
-			if ( $val !== null ) {
+			if ( $val !== null && $val !== '' ) {
 				$optionNodes[] = FormNode::option( $val, $val, [ 'selected' => 'selected' ] );
 			}
 		}
@@ -711,6 +802,8 @@ class SchemaParser {
 	 * @param bool $isRequired
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
 	 *
 	 * @return FormNode[]
 	 */
@@ -719,10 +812,12 @@ class SchemaParser {
 		array $property,
 		bool $isRequired,
 		bool $insideInstance,
-		bool $suppressAutoLabel
+		bool $suppressAutoLabel,
+		mixed $initialValue = null,
+		bool $hasInitialValue = false
 	): array {
 		$options = $this->extractOptions( $property );
-		$defaultVal = $this->stringifyScalar( $property['default'] ?? $property['const'] ?? null );
+		$selectedVal = $this->resolveScalarValue( $property, $initialValue, $hasInitialValue );
 		$baseAttrs = $this->extractHtmlAttributes( $property );
 		unset( $baseAttrs['id'], $baseAttrs['value'], $baseAttrs['type'] );
 		$this->applyDefaultClass( $baseAttrs, 'radioClass' );
@@ -751,11 +846,15 @@ class SchemaParser {
 			if ( $isRequired ) {
 				$radioAttrs['required'] = 'required';
 			}
-			if ( $defaultVal !== null && $defaultVal === $opt['value'] ) {
+			if ( $selectedVal !== null && $selectedVal === $opt['value'] ) {
 				$radioAttrs['checked'] = 'checked';
 			}
 			if ( ( $property['readOnly'] ?? false ) === true ) {
 				$radioAttrs['disabled'] = 'disabled';
+			}
+			if ( $opt['showOnSelect'] !== null ) {
+				$radioAttrs['show-on-checked'] = $opt['showOnSelect'];
+				$this->hasShowOnSelect = true;
 			}
 
 			$labelAttrs = [];
@@ -790,7 +889,8 @@ class SchemaParser {
 			$groupChildren[] = $descNode;
 		}
 
-		$result = $this->applyOptionalWrapper( $groupChildren, $property, true );
+		$sosTargetAttrs = $this->extractShowOnSelectTargetAttrs( $property );
+		$result = $this->applyOptionalWrapper( $groupChildren, $property, true, $sosTargetAttrs );
 		if ( $this->getFlexFormOption( $property, 'behaviour' ) === 'break' ) {
 			$result[] = FormNode::lineBreak();
 		}
@@ -803,8 +903,8 @@ class SchemaParser {
 	 *
 	 * @param string $fieldName
 	 * @param array<string, mixed> $property
-	 * @param array<int, array{value: string, label: string}> $options
-	 * @param array<int, string|null> $defaultValues
+	 * @param array<int, array{value: string, label: string, showOnSelect: ?string}> $options
+	 * @param array<int, string|null> $selectedValues
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
 	 *
@@ -814,7 +914,7 @@ class SchemaParser {
 		string $fieldName,
 		array $property,
 		array $options,
-		array $defaultValues,
+		array $selectedValues,
 		bool $insideInstance,
 		bool $suppressAutoLabel
 	): array {
@@ -843,11 +943,15 @@ class SchemaParser {
 			$cbAttrs['name'] = $checkboxName;
 			$cbAttrs['value'] = $opt['value'];
 
-			if ( in_array( $opt['value'], $defaultValues, true ) ) {
+			if ( in_array( $opt['value'], $selectedValues, true ) ) {
 				$cbAttrs['checked'] = 'checked';
 			}
 			if ( ( $property['readOnly'] ?? false ) === true ) {
 				$cbAttrs['disabled'] = 'disabled';
+			}
+			if ( $opt['showOnSelect'] !== null ) {
+				$cbAttrs['show-on-checked'] = $opt['showOnSelect'];
+				$this->hasShowOnSelect = true;
 			}
 
 			$labelAttrs = [];
@@ -882,7 +986,8 @@ class SchemaParser {
 			$groupChildren[] = $descNode;
 		}
 
-		return $this->applyOptionalWrapper( $groupChildren, $property, true );
+		$sosTargetAttrs = $this->extractShowOnSelectTargetAttrs( $property );
+		return $this->applyOptionalWrapper( $groupChildren, $property, true, $sosTargetAttrs );
 	}
 
 	/**
@@ -893,6 +998,8 @@ class SchemaParser {
 	 * @param bool $isRequired
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
 	 *
 	 * @return FormNode[]
 	 */
@@ -901,7 +1008,9 @@ class SchemaParser {
 		array $property,
 		bool $isRequired,
 		bool $insideInstance,
-		bool $suppressAutoLabel
+		bool $suppressAutoLabel,
+		mixed $initialValue = null,
+		bool $hasInitialValue = false
 	): array {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['name'] = $fieldName;
@@ -909,8 +1018,22 @@ class SchemaParser {
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
 
 		$options = $this->extractOptions( $property );
-		$defaults = $this->extractDefaultList( $property );
-		$optionNodes = $this->buildOptionNodes( $options, $defaults );
+		$selected = $this->resolveListValues( $property, $initialValue, $hasInitialValue );
+
+		// Include any pre-populated values not yet in static enum options (e.g. allowtags or SMW query tokens)
+		$existingValues = array_column( $options, 'value' );
+		foreach ( $selected as $val ) {
+			if ( $val !== null && $val !== '' && !in_array( $val, $existingValues, true ) ) {
+				$options[] = [
+					'value' => $val,
+					'label' => $val,
+					'showOnSelect' => null,
+				];
+				$existingValues[] = $val;
+			}
+		}
+
+		$optionNodes = $this->buildOptionNodes( $options, $selected );
 
 		return $this->wrapFieldWithLabelAndHelp(
 			FormNode::token( $attrs, $optionNodes ),
@@ -929,6 +1052,8 @@ class SchemaParser {
 	 * @param bool $isRequired
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
 	 *
 	 * @return FormNode[]
 	 */
@@ -937,7 +1062,9 @@ class SchemaParser {
 		array $property,
 		bool $isRequired,
 		bool $insideInstance,
-		bool $suppressAutoLabel
+		bool $suppressAutoLabel,
+		mixed $initialValue = null,
+		bool $hasInitialValue = false
 	): array {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['name'] = $fieldName;
@@ -945,8 +1072,8 @@ class SchemaParser {
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
 
 		$options = $this->extractOptions( $property );
-		$defaults = $this->extractDefaultList( $property );
-		$optionNodes = $this->buildOptionNodes( $options, $defaults );
+		$selected = $this->resolveListValues( $property, $initialValue, $hasInitialValue );
+		$optionNodes = $this->buildOptionNodes( $options, $selected );
 
 		return $this->wrapFieldWithLabelAndHelp(
 			FormNode::select( $attrs, $optionNodes ),
@@ -965,6 +1092,8 @@ class SchemaParser {
 	 * @param bool $isRequired
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
 	 *
 	 * @return FormNode[]
 	 */
@@ -973,20 +1102,29 @@ class SchemaParser {
 		array $property,
 		bool $isRequired,
 		bool $insideInstance,
-		bool $suppressAutoLabel
+		bool $suppressAutoLabel,
+		mixed $initialValue = null,
+		bool $hasInitialValue = false
 	): array {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['name'] = $fieldName;
 		$this->applyDefaultClass( $attrs, 'textareaClass', 'inputClass' );
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
 		$this->applyStringConstraints( $attrs, $property );
+		$this->applyScalarShowOnSelect( $attrs, $property );
 
 		$defaultText = '';
-		if ( isset( $attrs['value'] ) ) {
+		if ( $hasInitialValue ) {
+			$val = $this->stringifyInitialScalar( $initialValue );
+			if ( $val !== null ) {
+				$defaultText = $val;
+			}
+			unset( $attrs['value'] );
+		} elseif ( isset( $attrs['value'] ) ) {
 			$defaultText = $attrs['value'];
 			unset( $attrs['value'] );
 		} else {
-			$val = $this->stringifyScalar( $property['default'] ?? $property['const'] ?? null );
+			$val = $this->stringifyScalar( $property['const'] ?? $property['default'] ?? null );
 			if ( $val !== null ) {
 				$defaultText = $val;
 			}
@@ -1009,6 +1147,8 @@ class SchemaParser {
 	 * @param bool $isRequired
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
 	 *
 	 * @return FormNode[]
 	 */
@@ -1017,7 +1157,9 @@ class SchemaParser {
 		array $property,
 		bool $isRequired,
 		bool $insideInstance,
-		bool $suppressAutoLabel
+		bool $suppressAutoLabel,
+		mixed $initialValue = null,
+		bool $hasInitialValue = false
 	): array {
 		$attrs = $this->extractHtmlAttributes( $property );
 		$attrs['type'] = 'checkbox';
@@ -1030,9 +1172,21 @@ class SchemaParser {
 			$attrs['default'] = 'false';
 		}
 
-		$defaultVal = $property['default'] ?? $property['const'] ?? null;
-		if ( $defaultVal === true || $defaultVal === 'true' ) {
-			$attrs['checked'] = 'checked';
+		if ( isset( $attrs['show-on-checked'] ) || isset( $attrs['show-on-unchecked'] ) ) {
+			$this->hasShowOnSelect = true;
+		}
+
+		if ( $hasInitialValue ) {
+			if ( $this->isTruthyCheckboxValue( $initialValue, $attrs['value'] ) ) {
+				$attrs['checked'] = 'checked';
+			} else {
+				unset( $attrs['checked'] );
+			}
+		} else {
+			$defaultVal = $property['const'] ?? $property['default'] ?? null;
+			if ( $defaultVal === true || $defaultVal === 'true' ) {
+				$attrs['checked'] = 'checked';
+			}
 		}
 
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
@@ -1057,6 +1211,8 @@ class SchemaParser {
 	 * @param bool $isRequired
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
 	 *
 	 * @return FormNode[]
 	 */
@@ -1067,7 +1223,9 @@ class SchemaParser {
 		?string $explicitInputType,
 		bool $isRequired,
 		bool $insideInstance,
-		bool $suppressAutoLabel
+		bool $suppressAutoLabel,
+		mixed $initialValue = null,
+		bool $hasInitialValue = false
 	): array {
 		$resolvedInputType = $this->resolveInputType( $schemaType, $explicitInputType, $property );
 		$attrs = $this->extractHtmlAttributes( $property );
@@ -1091,6 +1249,11 @@ class SchemaParser {
 		}
 
 		$this->applyCommonFieldAttributes( $attrs, $property, $isRequired );
+		$this->applyScalarShowOnSelect( $attrs, $property );
+
+		if ( isset( $attrs['show-on-checked'] ) || isset( $attrs['show-on-unchecked'] ) ) {
+			$this->hasShowOnSelect = true;
+		}
 
 		$stringInputTypes = [ 'text', 'email', 'url', 'tel', 'password', 'search' ];
 		if ( $schemaType === 'string' || in_array( $resolvedInputType, $stringInputTypes, true ) ) {
@@ -1105,17 +1268,30 @@ class SchemaParser {
 			$this->applyNumericConstraints( $attrs, $property, $schemaType );
 		}
 
-		if ( !isset( $attrs['value'] ) ) {
-			$defaultVal = $this->stringifyScalar( $property['const'] ?? $property['default'] ?? null );
-			if ( $defaultVal !== null ) {
-				$attrs['value'] = $defaultVal;
+		if ( !in_array( $resolvedInputType, [ 'submit', 'reset', 'button', 'file', 'image' ], true ) ) {
+			if ( array_key_exists( 'const', $property ) ) {
+				$constVal = $this->stringifyScalar( $property['const'] );
+				if ( $constVal !== null ) {
+					$attrs['value'] = $constVal;
+				}
+			} elseif ( $hasInitialValue ) {
+				$boundVal = $this->stringifyInitialScalar( $initialValue );
+				if ( $boundVal !== null ) {
+					$attrs['value'] = $boundVal;
+				}
+			} elseif ( !isset( $attrs['value'] ) ) {
+				$defaultVal = $this->stringifyScalar( $property['default'] ?? null );
+				if ( $defaultVal !== null ) {
+					$attrs['value'] = $defaultVal;
+				}
 			}
 		}
 
 		$inputNode = FormNode::input( $attrs );
 
 		if ( in_array( $resolvedInputType, self::NON_LABELABLE_INPUT_TYPES, true ) ) {
-			$result = $this->applyOptionalWrapper( [ $inputNode ], $property, false );
+			$sosTargetAttrs = $this->extractShowOnSelectTargetAttrs( $property );
+			$result = $this->applyOptionalWrapper( [ $inputNode ], $property, false, $sosTargetAttrs );
 			if ( $this->getFlexFormOption( $property, 'behaviour' ) === 'break' ) {
 				$result[] = FormNode::lineBreak();
 			}
@@ -1186,6 +1362,7 @@ class SchemaParser {
 		if ( $inputType !== null && !isset( $attrs['type'] ) ) {
 			$attrs['type'] = (string)$inputType;
 		}
+		$this->applyScalarShowOnSelect( $attrs, $property );
 		$text = $this->getStringOrNull(
 			$this->getFlexFormOption( $property, 'text' )
 			?? $property['title']
@@ -1220,7 +1397,8 @@ class SchemaParser {
 	}
 
 	/**
-	 * Attach automatic <label>, optional opt-in description element, optional wrapper, and legacy <br>.
+	 * Attach automatic <label>, optional opt-in description element, optional wrapper,
+	 * show-on-select target attributes, and legacy <br>.
 	 *
 	 * @param FormNode $control
 	 * @param string $fieldName
@@ -1298,13 +1476,224 @@ class SchemaParser {
 			$nodes[] = $descNode;
 		}
 
-		$result = $this->applyOptionalWrapper( $nodes, $property, true );
+		$sosTargetAttrs = $this->extractShowOnSelectTargetAttrs( $property );
+		$result = $this->applyOptionalWrapper( $nodes, $property, true, $sosTargetAttrs );
 
 		if ( $this->getFlexFormOption( $property, 'behaviour' ) === 'break' ) {
 			$result[] = FormNode::lineBreak();
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Bind existing instance rows JSON into <_instance default-content="...">.
+	 * Unwraps FlexForm's { "<template>": [ ... ] } envelope when present so wsInstance.js
+	 * iterates over individual row objects cleanly.
+	 *
+	 * @param array<string, string> &$instanceAttrs
+	 * @param mixed $initialData
+	 */
+	private function bindInstanceDefaultContent( array &$instanceAttrs, mixed $initialData ): void {
+		if ( isset( $instanceAttrs['default-content'] ) || !is_array( $initialData ) || $initialData === [] ) {
+			return;
+		}
+
+		$rows = $initialData;
+		$template = $instanceAttrs['template'] ?? '';
+		if (
+			$template !== ''
+			&& array_key_exists( $template, $rows )
+			&& is_array( $rows[$template] )
+		) {
+			$rows = $rows[$template];
+		}
+
+		if ( !is_array( $rows ) || $rows === [] ) {
+			return;
+		}
+
+		// Keep default \/ escaping so PlainInstanceRenderer's recursiveTagParse won't auto-link URLs
+		$encoded = json_encode( array_values( $rows ), JSON_UNESCAPED_UNICODE );
+		if ( is_string( $encoded ) ) {
+			$instanceAttrs['default-content'] = $encoded;
+		}
+	}
+
+	/**
+	 * Look up initial data for a property in the parent data array.
+	 *
+	 * @param array<string, mixed> $parentData
+	 * @param string $propName
+	 * @param string|null $explicitName
+	 *
+	 * @return array{0: bool, 1: mixed}
+	 */
+	private function lookupPropertyData(
+		array $parentData,
+		string $propName,
+		?string $explicitName
+	): array {
+		if ( $parentData === [] ) {
+			return [ false, null ];
+		}
+
+		$candidates = [ $propName ];
+		if ( $explicitName !== null && $explicitName !== '' ) {
+			$candidates[] = rtrim( $explicitName, '[]' );
+		}
+		if ( str_contains( $propName, '_' ) ) {
+			$candidates[] = str_replace( '_', ' ', $propName );
+		}
+
+		foreach ( $candidates as $key ) {
+			if ( array_key_exists( $key, $parentData ) ) {
+				return [ true, $parentData[$key] ];
+			}
+		}
+
+		return [ false, null ];
+	}
+
+	/**
+	 * Resolve scalar value for a field, preferring const -> initial data -> default.
+	 *
+	 * @param array<string, mixed> $property
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
+	 *
+	 * @return string|null
+	 */
+	private function resolveScalarValue(
+		array $property,
+		mixed $initialValue,
+		bool $hasInitialValue
+	): ?string {
+		if ( array_key_exists( 'const', $property ) ) {
+			return $this->stringifyScalar( $property['const'] );
+		}
+		if ( $hasInitialValue ) {
+			return $this->stringifyInitialScalar( $initialValue );
+		}
+		return $this->stringifyScalar( $property['default'] ?? null );
+	}
+
+	/**
+	 * Resolve list of selected string values from initial data or schema default.
+	 *
+	 * @param array<string, mixed> $property
+	 * @param mixed $initialValue
+	 * @param bool $hasInitialValue
+	 *
+	 * @return array<int, string>
+	 */
+	private function resolveListValues(
+		array $property,
+		mixed $initialValue,
+		bool $hasInitialValue
+	): array {
+		$raw = $hasInitialValue ? $initialValue : ( $property['const'] ?? $property['default'] ?? null );
+		if ( is_array( $raw ) ) {
+			$result = [];
+			foreach ( $raw as $item ) {
+				$val = $this->stringifyScalar( $item );
+				if ( $val !== null ) {
+					$result[] = $val;
+				}
+			}
+			return $result;
+		}
+		$single = $this->stringifyScalar( $raw );
+		return $single !== null ? [ $single ] : [];
+	}
+
+	/**
+	 * Convert a single initial data value to string, unwrapping 1-element arrays
+	 * (FlexForm saves select/checkbox inputs as single-element arrays).
+	 *
+	 * @param mixed $value
+	 *
+	 * @return string|null
+	 */
+	private function stringifyInitialScalar( mixed $value ): ?string {
+		if ( is_array( $value ) ) {
+			if ( count( $value ) === 1 && array_is_list( $value ) ) {
+				return $this->stringifyScalar( $value[0] );
+			}
+			return null;
+		}
+		return $this->stringifyScalar( $value );
+	}
+
+	/**
+	 * Determine whether an initial value should check a boolean checkbox.
+	 *
+	 * @param mixed $initialValue
+	 * @param string $expectedValue
+	 *
+	 * @return bool
+	 */
+	private function isTruthyCheckboxValue( mixed $initialValue, string $expectedValue ): bool {
+		if ( is_array( $initialValue ) ) {
+			foreach ( $initialValue as $item ) {
+				if ( $this->isTruthyCheckboxValue( $item, $expectedValue ) ) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if ( is_bool( $initialValue ) ) {
+			return $initialValue;
+		}
+		$str = strtolower( trim( (string)$this->stringifyScalar( $initialValue ) ) );
+		if ( $str === '' || $str === 'false' || $str === '0' || $str === 'no' ) {
+			return false;
+		}
+		return $str === strtolower( $expectedValue )
+			|| $str === 'true'
+			|| $str === '1'
+			|| $str === 'yes'
+			|| $str === 'checked';
+	}
+
+	/**
+	 * Extract FlexForm show-on-select target attributes (data-wssos-value / data-wssos-type).
+	 *
+	 * @param array<string, mixed> $property
+	 *
+	 * @return array<string, string>
+	 */
+	private function extractShowOnSelectTargetAttrs( array $property ): array {
+		$attrs = [];
+		$trigger = $this->getFlexFormOption( $property, 'show-on-select-trigger' )
+			?? $this->getFlexFormOption( $property, 'data-wssos-value' );
+		if ( is_string( $trigger ) && $trigger !== '' ) {
+			$attrs['data-wssos-value'] = $trigger;
+			$this->hasShowOnSelect = true;
+		}
+
+		$type = $this->getFlexFormOption( $property, 'show-on-select-type' )
+			?? $this->getFlexFormOption( $property, 'data-wssos-type' );
+		if ( is_string( $type ) && $type !== '' ) {
+			$attrs['data-wssos-type'] = $type;
+			$this->hasShowOnSelect = true;
+		}
+
+		return $attrs;
+	}
+
+	/**
+	 * Apply scalar show-on-select attribute (data-wssos-show) on non-option controls.
+	 *
+	 * @param array<string, string> &$attrs
+	 * @param array<string, mixed> $property
+	 */
+	private function applyScalarShowOnSelect( array &$attrs, array $property ): void {
+		$sos = $this->getFlexFormOption( $property, 'show-on-select' );
+		if ( is_string( $sos ) && $sos !== '' ) {
+			$attrs['data-wssos-show'] = $sos;
+			$this->hasShowOnSelect = true;
+		}
 	}
 
 	/**
@@ -1388,20 +1777,31 @@ class SchemaParser {
 	}
 
 	/**
-	 * Wrap $nodes in a container tag when wrapperTag or wrapperClass is configured.
+	 * Wrap $nodes in a container tag when wrapperTag/wrapperClass is configured
+	 * or when extra wrapper attributes (such as data-wssos-value) must be attached.
 	 *
 	 * @param FormNode[] $nodes
 	 * @param array<string, mixed> $property
 	 * @param bool $allowFormDefaults Whether to inherit root x-flexform.defaults wrapper settings
+	 * @param array<string, string> $extraAttrs Additional attributes for the wrapper (forces div if non-empty)
 	 *
 	 * @return FormNode[]
 	 */
-	private function applyOptionalWrapper( array $nodes, array $property, bool $allowFormDefaults ): array {
+	private function applyOptionalWrapper(
+		array $nodes,
+		array $property,
+		bool $allowFormDefaults,
+		array $extraAttrs = []
+	): array {
 		$spec = $this->resolveWrapperSpec( $property, 'wrapperTag', 'wrapperClass', $allowFormDefaults );
 		if ( $spec === null ) {
-			return $nodes;
+			if ( $extraAttrs === [] ) {
+				return $nodes;
+			}
+			return [ FormNode::container( 'div', $extraAttrs, $nodes ) ];
 		}
-		return [ FormNode::container( $spec['tag'], $spec['attrs'], $nodes ) ];
+		$mergedAttrs = array_merge( $spec['attrs'], $extraAttrs );
+		return [ FormNode::container( $spec['tag'], $mergedAttrs, $nodes ) ];
 	}
 
 	/**
@@ -1816,17 +2216,22 @@ class SchemaParser {
 	}
 
 	/**
-	 * Extract normalized [ ['value' => ..., 'label' => ...], ... ] from enum or oneOf.
+	 * Extract normalized options including optional per-option show-on-select target.
 	 *
-	 * @param array<string, mixed> $property
+	 * @param array<string, mixed> $optionSource Property or items schema holding enum/oneOf
+	 * @param array<string, mixed>|null $parentProperty Optional parent property holding show-on-select map
 	 *
-	 * @return array<int, array{value: string, label: string}>
+	 * @return array<int, array{value: string, label: string, showOnSelect: ?string}>
 	 */
-	private function extractOptions( array $property ): array {
+	private function extractOptions( array $optionSource, ?array $parentProperty = null ): array {
 		$options = [];
+		$sosMap = $this->getFlexFormOption( $parentProperty ?? $optionSource, 'show-on-select' );
+		if ( !is_array( $sosMap ) ) {
+			$sosMap = [];
+		}
 
-		if ( isset( $property['oneOf'] ) && is_array( $property['oneOf'] ) ) {
-			foreach ( $property['oneOf'] as $entry ) {
+		if ( isset( $optionSource['oneOf'] ) && is_array( $optionSource['oneOf'] ) ) {
+			foreach ( $optionSource['oneOf'] as $entry ) {
 				if ( !is_array( $entry ) || !array_key_exists( 'const', $entry ) ) {
 					continue;
 				}
@@ -1835,9 +2240,14 @@ class SchemaParser {
 					continue;
 				}
 				$label = $this->getStringOrNull( $entry['title'] ?? null ) ?? $val;
+				$entrySos = $this->getFlexFormOption( $entry, 'show-on-select' );
+				$showOnSelect = is_string( $entrySos ) && $entrySos !== ''
+					? $entrySos
+					: ( isset( $sosMap[$val] ) && is_string( $sosMap[$val] ) ? $sosMap[$val] : null );
 				$options[] = [
 					'value' => $val,
 					'label' => $label,
+					'showOnSelect' => $showOnSelect,
 				];
 			}
 			if ( $options !== [] ) {
@@ -1845,15 +2255,17 @@ class SchemaParser {
 			}
 		}
 
-		if ( isset( $property['enum'] ) && is_array( $property['enum'] ) ) {
-			foreach ( $property['enum'] as $entry ) {
+		if ( isset( $optionSource['enum'] ) && is_array( $optionSource['enum'] ) ) {
+			foreach ( $optionSource['enum'] as $entry ) {
 				$val = $this->stringifyScalar( $entry );
 				if ( $val === null ) {
 					continue;
 				}
+				$showOnSelect = isset( $sosMap[$val] ) && is_string( $sosMap[$val] ) ? $sosMap[$val] : null;
 				$options[] = [
 					'value' => $val,
 					'label' => $val,
+					'showOnSelect' => $showOnSelect,
 				];
 			}
 		}
@@ -1862,46 +2274,28 @@ class SchemaParser {
 	}
 
 	/**
-	 * Build FormNode::option() list marking any default values as selected.
+	 * Build FormNode::option() list marking any default/initial values as selected
+	 * and forwarding per-option show-on-select attributes.
 	 *
-	 * @param array<int, array{value: string, label: string}> $options
-	 * @param array<int, string|null> $defaults
+	 * @param array<int, array{value: string, label: string, showOnSelect: ?string}> $options
+	 * @param array<int, string|null> $selectedValues
 	 *
 	 * @return FormNode[]
 	 */
-	private function buildOptionNodes( array $options, array $defaults ): array {
+	private function buildOptionNodes( array $options, array $selectedValues ): array {
 		$nodes = [];
 		foreach ( $options as $opt ) {
 			$optAttrs = [];
-			if ( in_array( $opt['value'], $defaults, true ) ) {
+			if ( in_array( $opt['value'], $selectedValues, true ) ) {
 				$optAttrs['selected'] = 'selected';
+			}
+			if ( $opt['showOnSelect'] !== null ) {
+				$optAttrs['show-on-select'] = $opt['showOnSelect'];
+				$this->hasShowOnSelect = true;
 			}
 			$nodes[] = FormNode::option( $opt['value'], $opt['label'], $optAttrs );
 		}
 		return $nodes;
-	}
-
-	/**
-	 * Extract default values as a list of strings (supports scalar or array defaults).
-	 *
-	 * @param array<string, mixed> $property
-	 *
-	 * @return array<int, string>
-	 */
-	private function extractDefaultList( array $property ): array {
-		$raw = $property['const'] ?? $property['default'] ?? null;
-		if ( is_array( $raw ) ) {
-			$result = [];
-			foreach ( $raw as $item ) {
-				$val = $this->stringifyScalar( $item );
-				if ( $val !== null ) {
-					$result[] = $val;
-				}
-			}
-			return $result;
-		}
-		$single = $this->stringifyScalar( $raw );
-		return $single !== null ? [ $single ] : [];
 	}
 
 	/**
