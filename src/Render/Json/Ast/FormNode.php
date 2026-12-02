@@ -160,26 +160,25 @@ class FormNode {
 	}
 
 	/**
+	 * @param string $tag
 	 * @param string $text
 	 * @param array<string, string> $attributes
 	 *
 	 * @return self
 	 */
-	public static function helpText( string $text, array $attributes = [] ): self {
-		if ( !isset( $attributes['class'] ) ) {
-			$attributes['class'] = 'ff-json-description';
-		}
-		return new self( 'small', $attributes, $text, [], false );
+	public static function textElement( string $tag, string $text, array $attributes = [] ): self {
+		return new self( $tag, $attributes, $text, [], false );
 	}
 
 	/**
+	 * @param string $tag
 	 * @param array<string, string> $attributes
 	 * @param FormNode[] $children
 	 *
 	 * @return self
 	 */
-	public static function wrapper( array $attributes, array $children ): self {
-		return new self( 'div', $attributes, null, $children, false );
+	public static function container( string $tag, array $attributes, array $children ): self {
+		return new self( $tag, $attributes, null, $children, false );
 	}
 
 	/**
