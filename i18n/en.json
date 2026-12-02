@@ -175,7 +175,12 @@
 	"flexform-error-invalid-page-title" : "Invalid title: $1",
 
 	"flexform-error-no-json-type": "JSON type not specified",
-	"flexform-error-invalid-json": "Invalid JSON format",
+	"flexform-error-invalid-json": "Invalid JSON format: $1",
+	"flexform-error-unknown-json-type": "Unknown JSON type \"$1\". Supported types are: string, title, url.",
+	"flexform-error-json-url-invalid": "Invalid JSON URL \"$1\". Only http and https URLs are allowed.",
+	"flexform-error-json-url-fetch": "Could not fetch JSON schema from URL \"$1\".",
+	"flexform-error-json-title-not-found": "Could not load JSON schema from wiki page \"$1\".",
+	"flexform-error-json-schema-invalid": "Invalid JSON schema: $1",
 
 	"flexform-captcha-missing-config" : "reCaptcha settings not found in Config",
 	"flexform-captcha-missing-details" : "no captcha details",
