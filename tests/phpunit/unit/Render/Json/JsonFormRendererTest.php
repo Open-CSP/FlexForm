@@ -154,6 +154,10 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 		$this->assertStringContainsString( 'type="checkbox"', $markup );
 		$this->assertStringContainsString( 'default="false"', $markup );
 		$this->assertStringContainsString( 'checked="checked"', $markup );
+		// Boolean checkbox renders <input> before <label> (Bootstrap form-check friendly)
+		$checkboxPos = strpos( $markup, 'name="newsletter"' );
+		$checkboxLabelPos = strpos( $markup, '<label for="ff-json-newsletter">Subscribe</label>' );
+		$this->assertTrue( $checkboxPos !== false && $checkboxLabelPos !== false && $checkboxPos < $checkboxLabelPos );
 		$this->assertStringContainsString( '<option value="viewer">Read Only</option>', $markup );
 		$this->assertStringContainsString(
 			'<option selected="selected" value="editor">Content Editor</option>',
@@ -198,12 +202,20 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 						'labelClass' => 'custom-label',
 					],
 				],
-				'fallbackWrapper' => [
+				'sectionWrapper' => [
 					'type' => 'string',
-					'title' => 'Fallback',
+					'title' => 'Section Field',
 					'x-flexform' => [
 						'wrapperTag' => 'section',
 						'wrapperClass' => 'my-4',
+					],
+				],
+				'unsafeWrapper' => [
+					'type' => 'string',
+					'title' => 'Unsafe Tag',
+					'x-flexform' => [
+						'wrapperTag' => 'script',
+						'wrapperClass' => 'safe-fallback',
 					],
 				],
 				'priority' => [
@@ -246,9 +258,10 @@ class JsonFormRendererTest extends MediaWikiUnitTestCase {
 			$markup
 		);
 
-		// MediaWiki-unsafe <section> wrapper safely falls back to <div>
-		$this->assertStringNotContainsString( '<section', $markup );
-		$this->assertStringContainsString( '<div class="my-4">', $markup );
+		// <section> is allowed when rendered directly by NodeRenderer; unsafe tags fall back to <div>
+		$this->assertStringContainsString( '<section class="my-4">', $markup );
+		$this->assertStringNotContainsString( '<script', $markup );
+		$this->assertStringContainsString( '<div class="safe-fallback">', $markup );
 
 		// Radio options wrapped with Bootstrap form-check
 		$this->assertStringContainsString( '<div class="form-check">', $markup );

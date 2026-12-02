@@ -443,7 +443,14 @@ class TagHooks {
 		$output = '';
 		if ( isset( $args['json'] ) ) {
 			$handleJSON = new Json();
-			$output = $handleJSON->handleJSON( (string)$args['json'], $args, $parser, $frame, $this->themeStore );
+			$output = $handleJSON->handleJSON(
+				(string)$args['json'],
+				$args,
+				$parser,
+				$frame,
+				$this->themeStore,
+				$this
+			);
 			unset( $args['json'], $args['json-type'], $args['json-slot'] );
 		}
 		$output .= $parser->recursiveTagParse(

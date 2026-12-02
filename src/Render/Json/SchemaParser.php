@@ -15,14 +15,15 @@ class SchemaParser {
 	private const MAX_DEPTH = 32;
 
 	/**
-	 * Allowed MediaWiki-Sanitizer-safe HTML tags for wrapperTag and optionWrapperTag.
-	 * Note: HTML5 tags like <section> and <article> are intentionally excluded because
-	 * MediaWiki's Sanitizer does not allow them (and LabeledSectionTransclusion hooks <section>).
+	 * Allowed HTML tags for wrapperTag and optionWrapperTag.
+	 * Rendered directly by NodeRenderer inside <form> (bypassing wikitext Sanitizer/LST).
 	 */
 	private const ALLOWED_WRAPPER_TAGS = [
 		'div',
 		'p',
 		'span',
+		'section',
+		'article',
 		'li',
 		'dd',
 		'dt',
@@ -1041,7 +1042,8 @@ class SchemaParser {
 			$fieldName,
 			$property,
 			$insideInstance,
-			$suppressAutoLabel
+			$suppressAutoLabel,
+			true
 		);
 	}
 
@@ -1225,6 +1227,7 @@ class SchemaParser {
 	 * @param array<string, mixed> $property
 	 * @param bool $insideInstance
 	 * @param bool $suppressAutoLabel
+	 * @param bool $labelAfterControl Place <label> after control (used for checkboxes)
 	 *
 	 * @return FormNode[]
 	 */
@@ -1233,7 +1236,8 @@ class SchemaParser {
 		string $fieldName,
 		array $property,
 		bool $insideInstance,
-		bool $suppressAutoLabel
+		bool $suppressAutoLabel,
+		bool $labelAfterControl = false
 	): array {
 		$title = $this->getStringOrNull( $property['title'] ?? null );
 		$needsLabel = !$suppressAutoLabel && $title !== null && $title !== '';
@@ -1264,7 +1268,7 @@ class SchemaParser {
 			);
 		}
 
-		$nodes = [];
+		$labelNode = null;
 		if ( $needsLabel ) {
 			$labelAttrs = [];
 			$labelClass = $this->getOptionWithDefault( $property, 'labelClass' );
@@ -1274,10 +1278,21 @@ class SchemaParser {
 			if ( !$insideInstance && $fieldId !== null ) {
 				$labelAttrs['for'] = $fieldId;
 			}
-			$nodes[] = FormNode::label( $labelAttrs, $title );
+			$labelNode = FormNode::label( $labelAttrs, $title );
 		}
 
-		$nodes[] = $control;
+		$nodes = [];
+		if ( $labelAfterControl ) {
+			$nodes[] = $control;
+			if ( $labelNode !== null ) {
+				$nodes[] = $labelNode;
+			}
+		} else {
+			if ( $labelNode !== null ) {
+				$nodes[] = $labelNode;
+			}
+			$nodes[] = $control;
+		}
 
 		if ( $descNode !== null ) {
 			$nodes[] = $descNode;

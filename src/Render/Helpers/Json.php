@@ -8,10 +8,13 @@
 
 namespace FlexForm\Render\Helpers;
 
+use FlexForm\FlexFormException;
 use FlexForm\Render\Json\JsonSchemaException;
 use FlexForm\Render\Json\MarkupCompiler;
+use FlexForm\Render\Json\NodeRenderer;
 use FlexForm\Render\Json\SchemaLoader;
 use FlexForm\Render\Json\SchemaParser;
+use FlexForm\Render\TagHooks;
 use FlexForm\Render\ThemeStore;
 use Parser;
 use PPFrame;
@@ -49,13 +52,14 @@ class Json {
 	}
 
 	/**
-	 * Load a JSON schema, compile it into FlexForm tag markup, and render it via MediaWiki's parser.
+	 * Load a JSON schema, parse it into FormNode AST, and render it bottom-up via FlexForm renderers.
 	 *
 	 * @param string $json Raw JSON string, wiki page title, or HTTP(S) URL
 	 * @param array $args Attributes from the enclosing <form> tag (json-type, json-slot, ...)
 	 * @param Parser $parser MediaWiki parser
 	 * @param PPFrame $frame MediaWiki parser frame
-	 * @param ThemeStore $themeStore FlexForm theme store (kept for signature compatibility)
+	 * @param ThemeStore $themeStore FlexForm theme store
+	 * @param TagHooks|null $tagHooks Optional existing TagHooks instance to reuse
 	 *
 	 * @return string Rendered HTML (or an escaped error container on failure)
 	 */
@@ -64,7 +68,8 @@ class Json {
 		array $args,
 		Parser $parser,
 		PPFrame $frame,
-		ThemeStore $themeStore
+		ThemeStore $themeStore,
+		?TagHooks $tagHooks = null
 	): string {
 		$jsonSource = $parser->replaceVariables( $json, $frame );
 		$jsonType = isset( $args['json-type'] )
@@ -77,16 +82,20 @@ class Json {
 		try {
 			$schema = $this->loader->load( $jsonSource, $jsonType, $jsonSlot, $parser );
 			$nodes = $this->schemaParser->parse( $schema );
-			$markup = $this->compiler->compile( $nodes );
+			if ( $nodes === [] ) {
+				return '';
+			}
+			$renderer = new NodeRenderer(
+				$tagHooks ?? new TagHooks( $themeStore ),
+				$themeStore,
+				$this->compiler
+			);
+			return $renderer->render( $nodes, $parser, $frame );
 		} catch ( JsonSchemaException $e ) {
 			return $this->renderError( $e->getLocalizedMessage() );
+		} catch ( FlexFormException $e ) {
+			return $this->renderError( $e->getMessage() );
 		}
-
-		if ( $markup === '' ) {
-			return '';
-		}
-
-		return $parser->recursiveTagParse( $markup, $frame );
 	}
 
 	/**
