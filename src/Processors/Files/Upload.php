@@ -766,6 +766,9 @@ class Upload {
 			throw new FlexFormException( $errorMessage, 0 );
 		}
 
+		$save = new Save();
+		$save->checkUserPermissions( $title, $user );
+
 		$fileRepo = MediaWikiServices::getInstance()->getRepoGroup()->getLocalRepo();
 		$image = $fileRepo->newFile( $title );
 		$mwProps = new MWFileProps( MediaWikiServices::getInstance()->getMimeAnalyzer() );
@@ -825,7 +828,6 @@ class Upload {
 		 *
 		 */
 		if ( $state->isOK() ) {
-			$save = new Save();
 			$save->saveToWiki(
 				"File:" . $filename,
 				$content,
