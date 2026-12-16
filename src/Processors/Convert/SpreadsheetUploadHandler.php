@@ -9,9 +9,21 @@ use FlexForm\Processors\Content\Save;
 use FlexForm\Processors\Files\Upload;
 use FlexForm\Processors\Utilities\General;
 use MWContentSerializationException;
-use RequestContext;
+use User;
 
 class SpreadsheetUploadHandler {
+
+	/**
+	 * @var Upload
+	 */
+	private Upload $uploadProcessor;
+
+	/**
+	 * @param Upload $uploadProcessor
+	 */
+	public function __construct( Upload $uploadProcessor ) {
+		$this->uploadProcessor = $uploadProcessor;
+	}
 
 	/**
 	 * Executes the Spreadsheet conversion and saves the JSON to the wiki.
@@ -21,6 +33,7 @@ class SpreadsheetUploadHandler {
 	 * @param string $titleName The target title in the wiki
 	 * @param array $fileDetails The array containing form options
 	 * @param string $imageComment The summary/comment for the edit
+	 * @param User $user The user performing the upload
 	 *
 	 * @throws FlexFormException|MWContentSerializationException
 	 */
@@ -29,7 +42,8 @@ class SpreadsheetUploadHandler {
 		string $storedFile,
 		string $titleName,
 		array $fileDetails,
-		string $imageComment
+		string $imageComment,
+		User $user
 	): void {
 		$excelSheetByName = General::getJsonValue( 'wsform_sheetbyname', $fileDetails );
 		$excelSheetById   = General::getJsonValue( 'wsform_sheetbyid', $fileDetails );
@@ -45,7 +59,7 @@ class SpreadsheetUploadHandler {
 
 		$excelMapping = General::getJsonValue( 'wsform_excel_mapping', $fileDetails );
 
-		if ( $excelMapping !== false && !empty( $excelMapping ) ) {
+		if ( !empty( $excelMapping ) ) {
 			$convert = new SpreadsheetRuleConverter();
 			$convert->setMappingRules( $excelMapping );
 		} else {
@@ -63,8 +77,8 @@ class SpreadsheetUploadHandler {
 			$this->processExtractedImages(
 				$convert,
 				$titleName,
-				$fileDetails,
 				$imageComment,
+				$user,
 				$json
 			);
 		}
@@ -89,9 +103,9 @@ class SpreadsheetUploadHandler {
 	 *
 	 * @param SpreadsheetRuleConverter $convert
 	 * @param string $titleName
-	 * @param array $fileDetails
 	 * @param string $imageComment
-	 * @param string $jsonContent
+	 * @param User $user
+	 * @param string &$jsonContent
 	 *
 	 * @return void
 	 * @throws FlexFormException
@@ -100,8 +114,8 @@ class SpreadsheetUploadHandler {
 	private function processExtractedImages(
 		SpreadsheetRuleConverter $convert,
 		string $titleName,
-		array $fileDetails,
 		string $imageComment,
+		User $user,
 		string &$jsonContent
 	): void {
 		$possibleImages = $convert->getPossibleImagesFromConversion();
@@ -109,8 +123,6 @@ class SpreadsheetUploadHandler {
 			return;
 		}
 
-		$user            = RequestContext::getMain()->getUser();
-		$uploadProcessor = new Upload( '', $fileDetails );
 		$safeTitlePrefix = str_replace( [ '/', ':' ], '-', $titleName );
 		$fCount          = 1;
 
@@ -127,7 +139,7 @@ class SpreadsheetUploadHandler {
 					]
 				);
 			} else {
-				$resultFileUpload = $uploadProcessor->uploadFileToWiki(
+				$resultFileUpload = $this->uploadProcessor->uploadFileToWiki(
 					$singleImage,
 					$newFname,
 					$user,

@@ -13,10 +13,11 @@ use FlexForm\Core\Debug;
 use FlexForm\FlexFormException;
 use FlexForm\Processors\Files\Convert;
 use MediaWiki\MediaWikiServices;
+use PhpOffice\PhpSpreadsheet\Calculation\Exception;
 use PhpOffice\PhpSpreadsheet\Cell\Cell;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
+use PhpOffice\PhpSpreadsheet\Exception as SpreadsheetException;
 use PhpOffice\PhpSpreadsheet\IOFactory;
-use PhpOffice\PhpSpreadsheet\Reader\Exception;
 use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\BaseDrawing;
@@ -126,8 +127,6 @@ class SpreadsheetRuleConverter extends Convert {
 	/**
 	 * @return string
 	 * @throws FlexFormException
-	 * @throws \PhpOffice\PhpSpreadsheet\Calculation\Exception
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
 	 */
 	public function convertFile(): string {
 		$this->extractedImages = [];
@@ -195,7 +194,7 @@ class SpreadsheetRuleConverter extends Convert {
 			}
 
 			return json_encode( $output, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE );
-		} catch ( Exception $e ) {
+		} catch ( SpreadsheetException $e ) {
 			throw new FlexFormException( $e->getMessage(), 0, $e );
 		}
 	}
@@ -284,7 +283,7 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param array $rule
 	 *
 	 * @return string|array|null
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws SpreadsheetException
 	 */
 	private function extractImageRule( Worksheet $sheet, array $rule ): string|array|null {
 		$target = '';
@@ -301,9 +300,25 @@ class SpreadsheetRuleConverter extends Convert {
 			return !empty( $rule['multiple'] ) ? [] : null;
 		}
 
-		$multiple = !empty( $rule['multiple'] );
+		if ( !empty( $rule['multiple'] ) ) {
+			return $this->extractImagesFromTarget( $sheet, $target );
+		}
 
-		return $this->extractImagesFromTarget( $sheet, $target, $multiple );
+		return $this->extractSingleImage( $sheet, $target );
+	}
+
+	/**
+	 * Extract the first image matching a single cell ("B4") or range ("B4:D8"), or null if none found.
+	 *
+	 * @param Worksheet $sheet
+	 * @param string $targetCoordOrRange
+	 *
+	 * @return string|null
+	 * @throws SpreadsheetException
+	 */
+	private function extractSingleImage( Worksheet $sheet, string $targetCoordOrRange ): ?string {
+		$images = $this->extractImagesFromTarget( $sheet, $targetCoordOrRange );
+		return $images[0] ?? null;
 	}
 
 	/**
@@ -311,16 +326,14 @@ class SpreadsheetRuleConverter extends Convert {
 	 *
 	 * @param Worksheet $sheet
 	 * @param string $targetCoordOrRange
-	 * @param bool $multiple
 	 *
-	 * @return string|array|null
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @return array
+	 * @throws SpreadsheetException
 	 */
 	private function extractImagesFromTarget(
 		Worksheet $sheet,
-		string $targetCoordOrRange,
-		bool $multiple = false
-	): string|array|null {
+		string $targetCoordOrRange
+	): array {
 		$drawingsByCoord = $this->getIndexedSheetDrawings( $sheet );
 		$target = strtoupper( trim( $targetCoordOrRange ) );
 		$foundPlaceholders = [];
@@ -363,11 +376,7 @@ class SpreadsheetRuleConverter extends Convert {
 			}
 		}
 
-		if ( empty( $foundPlaceholders ) ) {
-			return $multiple ? [] : null;
-		}
-
-		return $multiple ? $foundPlaceholders : $foundPlaceholders[0];
+		return $foundPlaceholders;
 	}
 
 	/**
@@ -440,13 +449,13 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param string $dateFormat
 	 *
 	 * @return float|int|mixed|string
-	 * @throws \PhpOffice\PhpSpreadsheet\Calculation\Exception
+	 * @throws Exception
 	 */
 	private function readCellData(
 		Cell $cell,
 		string $valueType = self::VALUE_CALCULATED,
 		string $dateFormat = 'd-m-Y'
-	) {
+	): mixed {
 		switch ( strtolower( $valueType ) ) {
 			case self::VALUE_RAW:
 				return $cell->getValue() ?? '';
@@ -475,8 +484,8 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param string $valueType
 	 *
 	 * @return mixed|string
-	 * @throws \PhpOffice\PhpSpreadsheet\Calculation\Exception
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws Exception
+	 * @throws SpreadsheetException
 	 */
 	private function getCellValueByColRow(
 		Worksheet $sheet,
@@ -486,7 +495,7 @@ class SpreadsheetRuleConverter extends Convert {
 	): mixed {
 		$cellAddress = Coordinate::stringFromColumnIndex( $col ) . $row;
 		if ( strtolower( $valueType ) === self::VALUE_IMAGE ) {
-			return $this->extractImagesFromTarget( $sheet, $cellAddress, false ) ?? '';
+			return $this->extractSingleImage( $sheet, $cellAddress ) ?? '';
 		}
 
 		$cell = $sheet->getCell( $cellAddress );
@@ -501,15 +510,15 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param array $rule
 	 *
 	 * @return mixed|string
-	 * @throws \PhpOffice\PhpSpreadsheet\Calculation\Exception
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws Exception
+	 * @throws SpreadsheetException
 	 */
 	private function extractCell( Worksheet $sheet, array $rule ): mixed {
 		$valueType = is_string( $rule['value_type'] ?? null ) ? $rule['value_type'] : self::VALUE_CALCULATED;
 
 		if ( isset( $rule['cell'] ) ) {
 			if ( strtolower( $valueType ) === self::VALUE_IMAGE ) {
-				return $this->extractImagesFromTarget( $sheet, (string)$rule['cell'], false ) ?? '';
+				return $this->extractSingleImage( $sheet, (string)$rule['cell'] ) ?? '';
 			}
 			$cell = $sheet->getCell( (string)$rule['cell'] );
 
@@ -530,8 +539,8 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param array $rule
 	 *
 	 * @return array
-	 * @throws \PhpOffice\PhpSpreadsheet\Calculation\Exception
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws Exception
+	 * @throws SpreadsheetException
 	 */
 	private function extractList( Worksheet $sheet, array $rule ): array {
 		$col = $this->normalizeColIndex( $rule['col'] ?? 1 );
@@ -559,8 +568,8 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param array $rule
 	 *
 	 * @return array
-	 * @throws \PhpOffice\PhpSpreadsheet\Calculation\Exception
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws Exception
+	 * @throws SpreadsheetException
 	 */
 	private function extractKeyValue( Worksheet $sheet, array $rule ): array {
 		$keyCol = $this->normalizeColIndex( $rule['key_col'] ?? 1 );
@@ -614,8 +623,8 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param array $rule
 	 *
 	 * @return array
-	 * @throws \PhpOffice\PhpSpreadsheet\Calculation\Exception
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws Exception
+	 * @throws SpreadsheetException
 	 */
 	private function extractTable( Worksheet $sheet, array $rule ): array {
 		$headerRow = (int)( $rule['header_row'] ?? 1 );
@@ -729,7 +738,7 @@ class SpreadsheetRuleConverter extends Convert {
 	 *
 	 * @return Worksheet
 	 * @throws FlexFormException
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws SpreadsheetException
 	 */
 	private function resolveWorksheet( Spreadsheet $spreadsheet, array $rule ): Worksheet {
 		$worksheet = null;
@@ -765,7 +774,7 @@ class SpreadsheetRuleConverter extends Convert {
 	 * @param mixed $col
 	 *
 	 * @return int
-	 * @throws \PhpOffice\PhpSpreadsheet\Exception
+	 * @throws SpreadsheetException
 	 */
 	private function normalizeColIndex( mixed $col ): int {
 		if ( is_numeric( $col ) ) {

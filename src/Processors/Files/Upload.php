@@ -593,13 +593,14 @@ class Upload {
 					switch ( $fileAction ) {
 						case "xls":
 						case "xlsx":
-							$spreadsheetHandler = new SpreadsheetUploadHandler();
+							$spreadsheetHandler = new SpreadsheetUploadHandler( $this );
 							$spreadsheetHandler->process(
 								$fileAction,
 								$storedFile,
 								$titleName,
 								$fileDetails,
-								$imageComment
+								$imageComment,
+								$thisUser
 							);
 							break;
 						case "convert":
