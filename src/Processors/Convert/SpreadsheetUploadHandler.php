@@ -14,15 +14,9 @@ use User;
 class SpreadsheetUploadHandler {
 
 	/**
-	 * @var Upload
-	 */
-	private Upload $uploadProcessor;
-
-	/**
 	 * @param Upload $uploadProcessor
 	 */
-	public function __construct( Upload $uploadProcessor ) {
-		$this->uploadProcessor = $uploadProcessor;
+	public function __construct( private Upload $uploadProcessor ) {
 	}
 
 	/**
