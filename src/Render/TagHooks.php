@@ -443,10 +443,30 @@ class TagHooks {
 		$output = '';
 		if ( isset( $args['json'] ) ) {
 			$handleJSON = new Json();
-			$output = $handleJSON->handleJSON( $args['json'], $args, $parser, $frame, $this->themeStore );
+			$output = $handleJSON->handleJSON(
+				(string)$args['json'],
+				$args,
+				$parser,
+				$frame,
+				$this->themeStore,
+				$this
+			);
+			if ( $handleJSON->usesShowOnSelect() ) {
+				$showOnSelect = true;
+				Core::setShowOnSelectActive();
+			}
+			unset(
+				$args['json'],
+				$args['json-type'],
+				$args['json-slot'],
+				$args['json-data'],
+				$args['json-data-type'],
+				$args['json-data-slot'],
+				$args['json-data-path']
+			);
 		}
 		$output .= $parser->recursiveTagParse(
-			trim( $input ),
+			trim( $input ?? '' ),
 			$frame
 		);
 
