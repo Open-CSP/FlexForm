@@ -10,6 +10,7 @@ use FlexForm\Core\Core;
 use FlexForm\Core\DebugTimer;
 use FlexForm\Processors\Content\Jobs\FlexFormJobLogger;
 use FlexForm\Processors\Definitions;
+use FlexForm\Processors\Utilities\General;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Revision\SlotRecord;
 use MWContentSerializationException;
@@ -354,6 +355,65 @@ class Save {
 	}
 
 	/**
+	 * Check whether the user has permission to create and edit the target title,
+	 * taking form-level permissions (`mwformpermissions`) and wiki config into account.
+	 *
+	 * @param Title $titleObject
+	 * @param User $user
+	 *
+	 * @return void
+	 * @throws FlexFormException
+	 */
+	public function checkUserPermissions( Title $titleObject, User $user ): void {
+		$debugTitle = Config::isDebug()
+			? '<b>' . __CLASS__ . '<br>Function: ' . __FUNCTION__ . '<br></b>'
+			: '';
+		$permissionManager = MediaWikiServices::getInstance()->getPermissionManager();
+		$canEdit = $permissionManager->userCan( 'edit', $user, $titleObject );
+		$canCreate = $permissionManager->userCan( 'create', $user, $titleObject );
+		$fields = ContentCore::getFields();
+		$formPermissions = $fields['formpermissions'] ?? General::getPostString( 'mwformpermissions' );
+		if ( is_string( $formPermissions ) && $formPermissions !== '' ) {
+			if ( Config::isDebug() ) {
+				Debug::addToDebug(
+					$debugTitle . 'Form permissions override: ',
+					[
+						'fields' => $fields,
+						'formpermissions' => $formPermissions,
+						'can edit' => Core::isAllowedToOverideEdit( $formPermissions ),
+						'can create' => Core::isAllowedToOverideCreate( $formPermissions )
+					]
+				);
+			}
+			if ( Core::isAllowedToOverideCreate( $formPermissions ) === true ) {
+				$canCreate = true;
+				if ( Config::isDebug() ) {
+					Debug::addToDebug(
+						$debugTitle . 'Form Permissions found to always allow create: ',
+						[]
+					);
+				}
+			}
+			if ( Core::isAllowedToOverideEdit( $formPermissions ) === true ) {
+				$canEdit = true;
+				if ( Config::isDebug() ) {
+					Debug::addToDebug(
+						$debugTitle . 'Form Permissions found to always allow edit: ',
+						[]
+					);
+				}
+			}
+			$this->needRebuildData = true;
+		}
+		$editAllPagesConfig = Config::getConfigVariable( 'userscaneditallpages' );
+		if ( $editAllPagesConfig === false && ( $canCreate === false || $canEdit === false ) ) {
+			throw new FlexFormException(
+				wfMessage( 'flexform-user-rights-not', $titleObject->getFullText(), $user->getName() )->text()
+			);
+		}
+	}
+
+	/**
 	 * @param string $title
 	 * @param array $contentArray
 	 * @param string $summary
@@ -399,43 +459,7 @@ class Save {
 				$timer->getDuration()
 			);
 		}
-		$canEdit = MediaWikiServices::getInstance()->getPermissionManager()->userCan( 'edit', $user, $titleObject );
-		$canCreate = MediaWikiServices::getInstance()->getPermissionManager()->userCan( 'create', $user, $titleObject );
-		$fields = ContentCore::getFields();
-		if ( isset( $fields['formpermissions'] ) ) {
-			if ( Config::isDebug() ) {
-				Debug::addToDebug(
-					$debugTitle . 'Form permissions override: ',
-					[ 'fields' => $fields, 'can edit' => Core::isAllowedToOverideEdit( $fields['formpermissions'] ) ,
-					  'can create' => Core::isAllowedToOverideCreate( $fields['formpermissions'] ) ]
-				);
-			}
-			if ( Core::isAllowedToOverideCreate( $fields['formpermissions'] ) === true ) {
-				$canCreate = true;
-				if ( Config::isDebug() ) {
-					Debug::addToDebug(
-						$debugTitle . 'Form Permissions found to always allow create: ',
-						[]
-					);
-				}
-			}
-			if ( Core::isAllowedToOverideEdit( $fields['formpermissions'] ) === true ) {
-				$canEdit = true;
-				if ( Config::isDebug() ) {
-					Debug::addToDebug(
-						$debugTitle . 'Form Permissions found to always allow edit: ',
-						[]
-					);
-				}
-			}
-			$this->needRebuildData = true;
-		}
-		$editAllPagesConfig = Config::getConfigVariable( 'userscaneditallpages' );
-		if ( $editAllPagesConfig === false && ( $canCreate === false || $canEdit === false ) ) {
-			throw new FlexFormException(
-				wfMessage( 'flexform-user-rights-not', $titleObject->getFullText(), $user->getName() )->text()
-			);
-		}
+		$this->checkUserPermissions( $titleObject, $user );
 		if ( !$titleObject || $titleObject->hasFragment() ) {
 			throw new FlexFormException( wfMessage( 'flexform-savetowiki-title-invalid', $title )->text() );
 		}
